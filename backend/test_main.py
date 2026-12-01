@@ -44,7 +44,7 @@ class RunYtDlpTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         patcher.start()
 
-    def test_instagram_skips_custom_headers_impersonation_and_extractor_args(self):
+    def test_instagram_uses_extractor_headers_and_keeps_impersonation(self):
         FakeYoutubeDL.behaviour.append({"id": "ig"})
 
         info = main.run_yt_dlp("https://www.instagram.com/reel/abc123/")
@@ -52,7 +52,9 @@ class RunYtDlpTests(unittest.TestCase):
         self.assertEqual(info, {"id": "ig"})
         opts = FakeYoutubeDL.instances[0]
         self.assertNotIn("http_headers", opts)
-        self.assertNotIn("impersonate", opts)
+        # Browser impersonation is required by yt-dlp's logged-out Polaris
+        # GraphQL path. Preserve it when curl-cffi support is available.
+        self.assertEqual(opts.get("impersonate"), main.YDL_OPTS_BASE.get("impersonate"))
         self.assertEqual(opts.get("source_address"), "0.0.0.0")
         self.assertNotIn("instagram", opts["extractor_args"])
         # Other platforms' extractor args must survive untouched.
