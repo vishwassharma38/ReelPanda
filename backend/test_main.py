@@ -85,6 +85,19 @@ class RunYtDlpTests(unittest.TestCase):
         self.assertEqual(FakeYoutubeDL.instances[0].get("source_address"), "0.0.0.0")
         self.assertNotIn("source_address", FakeYoutubeDL.instances[1])
 
+    def test_instagram_extractor_error_does_not_retry_without_impersonation(self):
+        error = yt_dlp.utils.ExtractorError("Polaris extraction failed")
+        FakeYoutubeDL.behaviour.append(error)
+
+        with self.assertRaises(yt_dlp.utils.ExtractorError):
+            main.run_yt_dlp("https://www.instagram.com/reel/abc123/")
+
+        self.assertEqual(len(FakeYoutubeDL.instances), 1)
+        self.assertEqual(
+            FakeYoutubeDL.instances[0].get("impersonate"),
+            main.YDL_OPTS_BASE.get("impersonate"),
+        )
+
     def test_youtube_keeps_custom_headers_and_configuration(self):
         url = "https://www.youtube.com/watch?v=abc"
         FakeYoutubeDL.behaviour.append({"id": "yt"})
@@ -243,6 +256,40 @@ class InstagramMediaSelectionTests(unittest.TestCase):
         self.assertEqual(item.type, "video")
         self.assertEqual(item.url, "https://cdn.example/video.mp4")
         self.assertEqual(item.audio_url, "https://cdn.example/audio.m4a")
+
+
+class InstagramDashScraperTests(unittest.TestCase):
+    def test_fragmented_dash_audio_is_not_passed_as_a_direct_url(self):
+        from scrapers import InstagramDirectScraper
+
+        scraper = InstagramDirectScraper()
+        scraper._parse_dash_formats = mock.Mock(return_value=[
+            {
+                "url": "https://cdn.example/manifest-base",
+                "protocol": "http_dash_segments",
+                "fragments": [{"url": "segment-1.m4a"}],
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+            },
+        ])
+        item = scraper._product_media_to_item(
+            {
+                "video_codec": "avc1",
+                "has_audio": False,
+                "video_versions": [
+                    {
+                        "url": "https://cdn.example/progressive-video.mp4",
+                        "width": 1080,
+                        "height": 1920,
+                    },
+                ],
+                "video_dash_manifest": "<MPD/>",
+            },
+            "DgYCqnHImP1",
+        )
+
+        self.assertEqual(item["url"], "https://cdn.example/progressive-video.mp4")
+        self.assertNotIn("audio_url", item)
 
 
 if __name__ == "__main__":
