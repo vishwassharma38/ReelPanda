@@ -43,7 +43,7 @@ class InstagramDirectScraper(BaseScraper):
         if not HAS_CURL_CFFI:
             return None
 
-        shortcode_match = re.search(r'instagram\.com/(?:p|reel|tv)/([a-zA-Z0-9_-]+)', url)
+        shortcode_match = re.search(r'instagram\.com/(?:p|reels?|tv)/([a-zA-Z0-9_-]+)', url)
         if not shortcode_match:
             return None
         shortcode = shortcode_match.group(1)
