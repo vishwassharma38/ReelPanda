@@ -615,7 +615,7 @@ def run_yt_dlp(url: str) -> dict:
                 with yt_dlp.YoutubeDL(fallback_opts) as ydl:
                     info = ydl.extract_info(url, download=False)
                 return info or {}
-            except yt_dlp.utils.DownloadError:
+            except yt_dlp.utils.YoutubeDLError:
                 pass
 
         # ── YouTube retry with individual clients ──────────────────────
