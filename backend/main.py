@@ -8,6 +8,9 @@ import logging
 import os
 import re
 import mimetypes
+import shutil
+import subprocess
+import tempfile
 import urllib.parse
 from typing import Optional
 
@@ -20,7 +23,8 @@ except Exception:
     _IMPERSONATE_TARGET = None
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, field_validator
 
 logger = logging.getLogger("downsnap")
@@ -280,13 +284,23 @@ if _proxy:
 
 
 def sanitize_url(raw: str) -> str:
-    """Strip whitespace and validate basic URL structure."""
+    """Strip whitespace, validate the URL, and normalize Instagram Reel aliases."""
     url = raw.strip()
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
     # Only reject strings that clearly aren't URLs at all (no host, no dot)
     if not URL_PATTERN.match(url):
         raise ValueError("That doesn't look like a valid web link. Please paste the full URL starting with https://")
+
+    # Instagram links are commonly shared with both /reel/ and /reels/.
+    # yt-dlp's extractor expects the singular path, so canonicalize the alias.
+    parsed = urllib.parse.urlsplit(url)
+    hostname = (parsed.hostname or "").lower()
+    if hostname in {"instagram.com", "www.instagram.com"}:
+        normalized_path = re.sub(r"^/reels(?=/|$)", "/reel", parsed.path, flags=re.IGNORECASE)
+        if normalized_path != parsed.path:
+            url = urllib.parse.urlunsplit(parsed._replace(path=normalized_path))
+
     return url
 
 
@@ -312,44 +326,110 @@ def guess_filename(url: str, content_type: Optional[str]) -> str:
     return name or "download"
 
 
-def extract_best_format(formats: list[dict]) -> Optional[str]:
-    """Pick the highest-quality progressive (audio+video muxed) URL."""
-    if not formats:
-        return None
-        
-    # We must exclude HLS (.m3u8) and DASH playlists because the proxy and browser 
-    # cannot stream or download them as single MP4 files.
-    direct_formats = [
-        f for f in formats 
-        if "m3u8" not in f.get("protocol", "") 
-        and "dash" not in f.get("protocol", "")
-        and ".m3u8" not in f.get("url", "")
-    ]
-    
-    # If the site ONLY provides HLS, we fallback to it (though it will cause issues)
-    candidates = direct_formats if direct_formats else formats
+def _has_codec(value: Optional[str]) -> bool:
+    """Treat yt-dlp's missing/none codec markers as an absent stream."""
+    return value not in (None, "", "none")
 
-    # Prefer formats with both video + audio, sorted by height
-    combined = [
-        f for f in candidates
-        if f.get("vcodec") not in (None, "none")
-        and f.get("acodec") not in (None, "none")
-        and f.get("url")
+
+def _format_number(fmt: dict, key: str) -> float:
+    try:
+        return float(fmt.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def extract_best_formats(formats: list[dict]) -> tuple[Optional[str], Optional[str]]:
+    """
+    Select a video URL and, when needed, a separate audio URL.
+
+    Prefer the best video-only + audio-only pair over a lower-quality
+    progressive format. Keep HLS formats as a last resort; FFmpeg can read
+    supported manifests when creating the final downloadable MP4.
+    """
+    if not formats:
+        return None, None
+
+    usable = [fmt for fmt in formats if fmt.get("url")]
+    if not usable:
+        return None, None
+
+    # Prefer direct formats, but do not throw away all alternatives if the
+    # extractor exposes only a manifest URL.
+    direct = [
+        fmt for fmt in usable
+        if "m3u8" not in str(fmt.get("protocol", "")).lower()
+        and ".m3u8" not in str(fmt.get("url", "")).lower()
     ]
+    candidates = direct or usable
+
+    video_only = [
+        fmt for fmt in candidates
+        if _has_codec(fmt.get("vcodec")) and not _has_codec(fmt.get("acodec"))
+    ]
+    audio_only = [
+        fmt for fmt in candidates
+        if _has_codec(fmt.get("acodec")) and not _has_codec(fmt.get("vcodec"))
+    ]
+    combined = [
+        fmt for fmt in candidates
+        if _has_codec(fmt.get("vcodec")) and _has_codec(fmt.get("acodec"))
+    ]
+
+    if video_only and audio_only:
+        best_video = max(
+            video_only,
+            key=lambda fmt: (
+                _format_number(fmt, "height"),
+                _format_number(fmt, "fps"),
+                _format_number(fmt, "tbr"),
+                _format_number(fmt, "filesize") or _format_number(fmt, "filesize_approx"),
+            ),
+        )
+        best_audio = max(
+            audio_only,
+            key=lambda fmt: (
+                _format_number(fmt, "abr"),
+                _format_number(fmt, "asr"),
+                _format_number(fmt, "tbr"),
+                _format_number(fmt, "filesize") or _format_number(fmt, "filesize_approx"),
+            ),
+        )
+        return best_video["url"], best_audio["url"]
+
     if combined:
-        best = max(combined, key=lambda f: f.get("height") or 0)
-        return best["url"]
-    
-    # Fallback 1: any format with video
-    video_only = [f for f in candidates if f.get("vcodec") not in (None, "none") and f.get("url")]
+        best = max(
+            combined,
+            key=lambda fmt: (
+                _format_number(fmt, "height"),
+                _format_number(fmt, "fps"),
+                _format_number(fmt, "tbr"),
+                _format_number(fmt, "filesize") or _format_number(fmt, "filesize_approx"),
+            ),
+        )
+        return best["url"], None
+
     if video_only:
-        return max(video_only, key=lambda f: f.get("height") or 0)["url"]
-        
-    # Fallback 2: anything with a URL
-    for f in reversed(candidates):
-        if f.get("url"):
-            return f["url"]
-    return None
+        best = max(
+            video_only,
+            key=lambda fmt: (
+                _format_number(fmt, "height"),
+                _format_number(fmt, "fps"),
+                _format_number(fmt, "tbr"),
+                _format_number(fmt, "filesize") or _format_number(fmt, "filesize_approx"),
+            ),
+        )
+        return best["url"], None
+
+    # Audio-only and unusual extractor formats retain the previous fallback
+    # behavior rather than making the entire post disappear.
+    best = max(candidates, key=lambda fmt: _format_number(fmt, "tbr"))
+    return best["url"], None
+
+
+def extract_best_format(formats: list[dict]) -> Optional[str]:
+    """Backward-compatible helper returning the primary selected media URL."""
+    media_url, _audio_url = extract_best_formats(formats)
+    return media_url
 
 
 def _flatten_entries(info: dict) -> list[dict]:
@@ -394,6 +474,8 @@ class MediaItem(BaseModel):
     width: Optional[int] = None
     height: Optional[int] = None
     duration: Optional[float] = None
+    # Present when the extractor exposes separate video-only and audio-only streams.
+    audio_url: Optional[str] = None
 
 
 class FetchResponse(BaseModel):
@@ -425,6 +507,7 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
     """
     media_type = "image"
     media_url: Optional[str] = None
+    media_audio_url: Optional[str] = None
 
     # ── Strategy 1: formats array (most videos) ──────────────
     if entry.get("formats"):
@@ -432,7 +515,7 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
             media_type = "video"
         elif any(f.get("acodec") not in (None, "none", "") for f in entry["formats"] if f.get("url")):
             media_type = "video"
-        media_url = extract_best_format(entry["formats"])
+        media_url, media_audio_url = extract_best_formats(entry["formats"])
 
     # ── Strategy 2: requested_formats (yt-dlp best-pick) ─────
     if not media_url and entry.get("requested_formats"):
@@ -440,7 +523,7 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
             media_type = "video"
         elif any(f.get("acodec") not in (None, "none", "") for f in entry["requested_formats"] if f.get("url")):
             media_type = "video"
-        media_url = extract_best_format(entry["requested_formats"])
+        media_url, media_audio_url = extract_best_formats(entry["requested_formats"])
 
     # ── Strategy 3: direct url field ─────────────────────────
     if not media_url and entry.get("url"):
@@ -478,6 +561,7 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
         width=entry.get("width"),
         height=entry.get("height"),
         duration=entry.get("duration"),
+        audio_url=media_audio_url,
     )
 
 
@@ -755,6 +839,129 @@ async def fetch_info(payload: FetchRequest):
             "message": "Something went wrong on our end.",
             "hint": "Please try again in a moment.",
         })
+
+
+@app.get("/api/download-merge")
+async def download_merge(
+    video_url: str = Query(..., description="Direct video-only media URL"),
+    audio_url: str = Query(..., description="Direct audio-only media URL"),
+    filename: Optional[str] = Query(None, description="MP4 download filename"),
+    source_url: Optional[str] = Query(None, description="Original post URL used as Referer"),
+):
+    """
+    Download separate video/audio streams, mux them into one MP4 with FFmpeg,
+    and return the temporary output file. Used only when extraction identifies
+    separate streams; progressive single-file downloads keep using the proxy.
+    """
+    if not video_url.startswith(("http://", "https://")) or not audio_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Invalid media URL.")
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(
+            status_code=503,
+            detail="Audio merging is unavailable because FFmpeg is not installed on this server.",
+        )
+
+    output_name = os.path.basename(filename or "reelpanda_video.mp4").strip()
+    output_name = re.sub(r"[^A-Za-z0-9._ -]", "_", output_name)
+    if not output_name.lower().endswith(".mp4"):
+        output_name = f"{os.path.splitext(output_name)[0]}.mp4"
+
+    # Set the Referer to the original platform where possible.
+    referer = "https://www.instagram.com/"
+    if source_url:
+        parsed_source = urllib.parse.urlparse(source_url)
+        if parsed_source.scheme in ("http", "https") and parsed_source.netloc:
+            referer = f"{parsed_source.scheme}://{parsed_source.netloc}/"
+
+    headers = {**SPOOF_HEADERS, "Referer": referer}
+    temp_dir = tempfile.mkdtemp(prefix="reelpanda-merge-")
+    video_path = os.path.join(temp_dir, "video.input")
+    audio_path = os.path.join(temp_dir, "audio.input")
+    output_path = os.path.join(temp_dir, "merged.mp4")
+    max_input_bytes = int(os.getenv("MAX_MERGE_INPUT_BYTES", str(512 * 1024 * 1024)))
+
+    async def save_remote_file(client: httpx.AsyncClient, media_url: str, destination: str) -> None:
+        total = 0
+        async with client.stream("GET", media_url, headers=headers) as response:
+            if response.status_code >= 400:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"The source platform returned HTTP {response.status_code} while retrieving a media stream.",
+                )
+            content_length = response.headers.get("content-length")
+            if content_length and content_length.isdigit() and int(content_length) > max_input_bytes:
+                raise HTTPException(status_code=413, detail="The media stream is too large to merge.")
+            with open(destination, "wb") as output_file:
+                async for chunk in response.aiter_bytes(chunk_size=1024 * 1024):
+                    total += len(chunk)
+                    if total > max_input_bytes:
+                        raise HTTPException(status_code=413, detail="The media stream is too large to merge.")
+                    output_file.write(chunk)
+        if total == 0:
+            raise HTTPException(status_code=502, detail="The source platform returned an empty media stream.")
+
+    try:
+        timeout = httpx.Timeout(120.0, connect=20.0)
+        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
+            await asyncio.gather(
+                save_remote_file(client, video_url, video_path),
+                save_remote_file(client, audio_url, audio_path),
+            )
+
+        command = [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel", "error",
+            "-y",
+            "-i", video_path,
+            "-i", audio_path,
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-shortest",
+            "-movflags", "+faststart",
+            output_path,
+        ]
+        result = await asyncio.to_thread(
+            subprocess.run,
+            command,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        if result.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+            logger.error("FFmpeg merge failed (exit=%s): %s", result.returncode, (result.stderr or "")[-4000:])
+            raise HTTPException(
+                status_code=502,
+                detail="The video and audio streams were retrieved, but could not be combined into an MP4.",
+            )
+
+        return FileResponse(
+            output_path,
+            media_type="video/mp4",
+            filename=output_name,
+            background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
+        )
+
+    except HTTPException:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    except httpx.RequestError as exc:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        logger.warning("Media stream retrieval failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Could not retrieve the separate media streams from the source platform.")
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise HTTPException(status_code=504, detail="Combining the audio and video streams took too long.")
+    except Exception as exc:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        logger.error("Unexpected audio merge failure: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Something went wrong while combining the audio and video streams.")
 
 
 @app.get("/api/download-proxy")
