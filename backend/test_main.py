@@ -177,6 +177,29 @@ class InstagramMediaSelectionTests(unittest.TestCase):
             ),
         )
 
+    def test_unknown_codec_is_not_treated_as_verified_audio(self):
+        self.assertFalse(main._has_codec("unknown"))
+        self.assertFalse(main._has_codec("UNKNOWN"))
+        self.assertFalse(main._has_codec("none"))
+        self.assertTrue(main._has_codec("mp4a.40.2"))
+
+    def test_unknown_instagram_format_is_not_classified_as_muxed(self):
+        formats = [
+            {
+                "format_id": "unknown",
+                "url": "https://cdn.example/silent.mp4",
+                "protocol": "https",
+                "vcodec": "unknown",
+                "acodec": "unknown",
+                "height": 1080,
+            },
+        ]
+
+        self.assertEqual(
+            main.extract_best_formats(formats),
+            ("https://cdn.example/silent.mp4", None),
+        )
+
     def test_progressive_format_does_not_require_merge(self):
         formats = [
             {
