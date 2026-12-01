@@ -327,8 +327,16 @@ def guess_filename(url: str, content_type: Optional[str]) -> str:
 
 
 def _has_codec(value: Optional[str]) -> bool:
-    """Treat yt-dlp's missing/none codec markers as an absent stream."""
-    return value not in (None, "", "none")
+    """
+    Return True only when yt-dlp positively identifies a codec.
+
+    Instagram sometimes reports both vcodec and acodec as "unknown" for a
+    video-only MP4. Treating "unknown" as present made ReelPanda mistake a
+    silent source file for a muxed audio/video file.
+    """
+    return isinstance(value, str) and value.strip().lower() not in {
+        "", "none", "unknown",
+    }
 
 
 def _format_number(fmt: dict, key: str) -> float:
@@ -859,6 +867,173 @@ async def fetch_info(payload: FetchRequest):
             "message": "Something went wrong on our end.",
             "hint": "Please try again in a moment.",
         })
+
+
+@app.get("/api/download-instagram")
+async def download_instagram(
+    source_url: str = Query(..., description="Original Instagram Reel URL"),
+    filename: Optional[str] = Query(None, description="MP4 download filename"),
+):
+    """
+    Download an Instagram Reel through yt-dlp itself instead of proxying the
+    metadata URL. This lets yt-dlp select DASH video + audio and invoke its
+    FFmpeg merger. The resulting file is verified to contain an audio stream;
+    a silent fallback is rejected rather than returned as a successful MP4.
+    """
+    try:
+        normalized_url = sanitize_url(source_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    parsed = urllib.parse.urlsplit(normalized_url)
+    if (parsed.hostname or "").lower() not in {"instagram.com", "www.instagram.com"}:
+        raise HTTPException(status_code=400, detail="Only Instagram URLs are accepted by this download route.")
+    if not re.match(r"^/reel/[A-Za-z0-9_-]+/?$", parsed.path, re.IGNORECASE):
+        raise HTTPException(status_code=400, detail="This audio-preserving download route currently supports individual Instagram Reels.")
+
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise HTTPException(
+            status_code=503,
+            detail="Audio verification is unavailable because FFprobe is not installed on this server.",
+        )
+
+    output_name = os.path.basename(filename or "reelpanda_instagram_reel.mp4").strip()
+    output_name = re.sub(r"[^A-Za-z0-9._ -]", "_", output_name)
+    if not output_name.lower().endswith(".mp4"):
+        output_name = f"{os.path.splitext(output_name)[0]}.mp4"
+
+    temp_root = tempfile.mkdtemp(prefix="reelpanda-instagram-")
+
+    def find_downloaded_video(download_dir: str, info: dict) -> Optional[str]:
+        possible_paths = [
+            info.get("filepath"),
+            info.get("_filename"),
+        ]
+        possible_paths.extend(
+            item.get("filepath")
+            for item in (info.get("requested_downloads") or [])
+            if isinstance(item, dict)
+        )
+        for path in possible_paths:
+            if path and os.path.isfile(path) and os.path.getsize(path) > 0:
+                return path
+
+        candidates = [
+            os.path.join(download_dir, name)
+            for name in os.listdir(download_dir)
+            if os.path.splitext(name)[1].lower() in {".mp4", ".mkv", ".mov", ".m4v", ".webm"}
+        ]
+        candidates = [path for path in candidates if os.path.isfile(path) and os.path.getsize(path) > 0]
+        return max(candidates, key=os.path.getsize) if candidates else None
+
+    def download_attempt(download_dir: str, source_address: Optional[str]) -> tuple[Optional[str], str]:
+        os.makedirs(download_dir, exist_ok=True)
+        opts = dict(YDL_OPTS_BASE)
+        opts["extractor_args"] = {
+            key: dict(value) for key, value in YDL_OPTS_BASE.get("extractor_args", {}).items()
+        }
+        opts.pop("http_headers", None)
+        opts.pop("impersonate", None)
+        opts.pop("skip_download", None)
+        opts.pop("cookiefile", None)
+        opts.update({
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "format": "bestvideo*+bestaudio/best",
+            "merge_output_format": "mp4",
+            "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
+            "writethumbnail": False,
+            "writeinfojson": False,
+            "writesubtitles": False,
+            "writeautomaticsub": False,
+            "overwrites": True,
+            "retries": 2,
+            "fragment_retries": 2,
+        })
+        # Honour the normal cookiefile option when an operator has explicitly
+        # supplied one, while never requiring or bundling login credentials.
+        cookie_path = os.path.join(os.getcwd(), "cookies.txt")
+        if os.path.isfile(cookie_path):
+            opts["cookiefile"] = cookie_path
+        if source_address:
+            opts["source_address"] = source_address
+
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(normalized_url, download=True) or {}
+            video_path = find_downloaded_video(download_dir, info)
+            if not video_path:
+                return None, "yt-dlp finished without producing a video file"
+            probe = subprocess.run(
+                [
+                    ffprobe,
+                    "-v", "error",
+                    "-select_streams", "a:0",
+                    "-show_entries", "stream=codec_type",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    video_path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if probe.returncode != 0:
+                return None, (probe.stderr or "FFprobe could not inspect the downloaded MP4")[-1000:]
+            if "audio" not in (probe.stdout or "").lower():
+                return None, "yt-dlp selected a video file, but the file contains no audio stream"
+            return video_path, ""
+        except yt_dlp.utils.DownloadError as exc:
+            return None, str(exc)[-1500:]
+        except subprocess.TimeoutExpired:
+            return None, "FFprobe timed out while checking the downloaded video"
+
+    try:
+        # Try IPv4 first because Instagram has been observed to omit DASH audio
+        # on some IPv6 routes. If that fails or returns a silent asset, retry
+        # once using the host's default address selection.
+        attempts = [
+            ("0.0.0.0", os.path.join(temp_root, "ipv4")),
+            (None, os.path.join(temp_root, "default-route")),
+        ]
+        last_reason = ""
+        verified_path: Optional[str] = None
+
+        for source_address, attempt_dir in attempts:
+            path, reason = await asyncio.to_thread(download_attempt, attempt_dir, source_address)
+            if path:
+                verified_path = path
+                break
+            last_reason = reason
+            logger.warning(
+                "[instagram-download] Attempt using %s did not produce verified audio: %s",
+                source_address or "default route",
+                reason,
+            )
+
+        if not verified_path:
+            logger.warning("[instagram-download] No audio-bearing file found for %s", normalized_url)
+            raise HTTPException(
+                status_code=422,
+                detail="Instagram did not provide an audio track for this Reel. The available source may be a silent video-only stream, or Instagram may be restricting audio metadata for this request. Try again later.",
+            )
+
+        return FileResponse(
+            verified_path,
+            media_type="video/mp4",
+            filename=output_name,
+            background=BackgroundTask(shutil.rmtree, temp_root, ignore_errors=True),
+        )
+
+    except HTTPException:
+        shutil.rmtree(temp_root, ignore_errors=True)
+        raise
+    except Exception as exc:
+        shutil.rmtree(temp_root, ignore_errors=True)
+        logger.error("Instagram download pipeline failed: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Instagram video processing failed unexpectedly.")
 
 
 @app.get("/api/download-merge")
