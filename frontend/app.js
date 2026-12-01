@@ -252,7 +252,7 @@ function validatePlatformUrl(rawUrl) {
     },
     "opt-ig-reel": {
       re: /instagram\.com\/reels?\//i,
-      msg: "This doesn't look like an Instagram Reel. The URL should contain /reel/ — e.g. instagram.com/reel/XXXXXXX/",
+      msg: "This doesn't look like an Instagram Reel. The URL should contain /reel/ or /reels/ — e.g. instagram.com/reels/XXXXXXX/",
     },
     "opt-fb-reel": {
       re: /(facebook\.com\/reel\/|fb\.watch\/)/i,
