@@ -315,6 +315,16 @@ def classify_url(url: str) -> str:
         return "youtube"
     return "generic"
 
+def _is_supported_instagram_video_url(url: str) -> bool:
+    """Return True for Instagram post, Reel, and legacy IGTV video permalinks."""
+    parsed = urllib.parse.urlsplit(url)
+    hostname = (parsed.hostname or "").lower()
+    if hostname not in {"instagram.com", "www.instagram.com"}:
+        return False
+    return bool(
+        re.fullmatch(r"/(?:reel|p|tv)/[A-Za-z0-9_-]+/?", parsed.path, re.IGNORECASE)
+    )
+
 
 def guess_filename(url: str, content_type: Optional[str]) -> str:
     """Derive a safe filename from the URL or content-type."""
@@ -879,14 +889,16 @@ async def fetch_info(payload: FetchRequest):
 
 @app.get("/api/download-instagram")
 async def download_instagram(
-    source_url: str = Query(..., description="Original Instagram Reel URL"),
+    source_url: str = Query(..., description="Original Instagram post, Reel, or IGTV URL"),
     filename: Optional[str] = Query(None, description="MP4 download filename"),
+    media_index: int = Query(0, ge=0, le=100, description="Zero-based media position for Instagram carousels"),
 ):
     """
-    Download an Instagram Reel through yt-dlp itself instead of proxying the
-    metadata URL. This lets yt-dlp select DASH video + audio and invoke its
-    FFmpeg merger. The resulting file is verified to contain an audio stream;
-    a silent fallback is rejected rather than returned as a successful MP4.
+    Download an Instagram video post, Reel, or IGTV item through yt-dlp instead
+    of proxying the initial metadata URL. yt-dlp selects available video/audio
+    tracks and invokes FFmpeg when required. FFprobe verifies that the result
+    contains audio before the file is returned. media_index selects a carousel
+    item using yt-dlp's one-based playlist_items option.
     """
     try:
         normalized_url = sanitize_url(source_url)
@@ -896,8 +908,11 @@ async def download_instagram(
     parsed = urllib.parse.urlsplit(normalized_url)
     if (parsed.hostname or "").lower() not in {"instagram.com", "www.instagram.com"}:
         raise HTTPException(status_code=400, detail="Only Instagram URLs are accepted by this download route.")
-    if not re.match(r"^/reel/[A-Za-z0-9_-]+/?$", parsed.path, re.IGNORECASE):
-        raise HTTPException(status_code=400, detail="This audio-preserving download route currently supports individual Instagram Reels.")
+    if not _is_supported_instagram_video_url(normalized_url):
+        raise HTTPException(
+            status_code=400,
+            detail="This audio-preserving download route supports Instagram video posts, Reels, and IGTV links.",
+        )
 
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
@@ -993,7 +1008,10 @@ async def download_instagram(
         opts.update({
             "quiet": True,
             "no_warnings": True,
-            "noplaylist": True,
+            # Allow Instagram carousel extraction, but download only the
+            # selected entry. For a single-video post this option is harmless.
+            "noplaylist": False,
+            "playlist_items": str(media_index + 1),
             # Prefer separately identified video + audio. Fall back to a
             # single combined format only when yt-dlp cannot form that pair.
             "format": "bv+ba/b",
@@ -1068,10 +1086,10 @@ async def download_instagram(
             )
 
         if not verified_path:
-            logger.warning("[instagram-download] No audio-bearing file found for %s", normalized_url)
+            logger.warning("[instagram-download] No audio-bearing file found for %s (media_index=%d)", normalized_url, media_index)
             raise HTTPException(
                 status_code=422,
-                detail="Instagram did not provide an audio track for this Reel. The available source may be a silent video-only stream, or Instagram may be restricting audio metadata for this request. Try again later.",
+                detail="Instagram did not provide an audio track for this video. The available source may be silent or Instagram may be restricting audio metadata for this request. Try again later.",
             )
 
         return FileResponse(
