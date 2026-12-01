@@ -5,9 +5,13 @@ DownSnap Backend - FastAPI + yt-dlp media downloader proxy
 import asyncio
 import datetime
 import logging
+import json
 import os
 import re
 import mimetypes
+import shutil
+import subprocess
+import tempfile
 import urllib.parse
 from typing import Optional
 
@@ -20,7 +24,8 @@ except Exception:
     _IMPERSONATE_TARGET = None
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, field_validator
 
 logger = logging.getLogger("downsnap")
@@ -280,13 +285,23 @@ if _proxy:
 
 
 def sanitize_url(raw: str) -> str:
-    """Strip whitespace and validate basic URL structure."""
+    """Strip whitespace, validate the URL, and normalize Instagram Reel aliases."""
     url = raw.strip()
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
     # Only reject strings that clearly aren't URLs at all (no host, no dot)
     if not URL_PATTERN.match(url):
         raise ValueError("That doesn't look like a valid web link. Please paste the full URL starting with https://")
+
+    # Instagram links are commonly shared with both /reel/ and /reels/.
+    # yt-dlp's extractor expects the singular path, so canonicalize the alias.
+    parsed = urllib.parse.urlsplit(url)
+    hostname = (parsed.hostname or "").lower()
+    if hostname in {"instagram.com", "www.instagram.com"}:
+        normalized_path = re.sub(r"^/reels(?=/|$)", "/reel", parsed.path, flags=re.IGNORECASE)
+        if normalized_path != parsed.path:
+            url = urllib.parse.urlunsplit(parsed._replace(path=normalized_path))
+
     return url
 
 
@@ -301,6 +316,16 @@ def classify_url(url: str) -> str:
         return "youtube"
     return "generic"
 
+def _is_supported_instagram_video_url(url: str) -> bool:
+    """Return True for Instagram post, Reel, and legacy IGTV video permalinks."""
+    parsed = urllib.parse.urlsplit(url)
+    hostname = (parsed.hostname or "").lower()
+    if hostname not in {"instagram.com", "www.instagram.com"}:
+        return False
+    return bool(
+        re.fullmatch(r"/(?:reel|p|tv)/[A-Za-z0-9_-]+/?", parsed.path, re.IGNORECASE)
+    )
+
 
 def guess_filename(url: str, content_type: Optional[str]) -> str:
     """Derive a safe filename from the URL or content-type."""
@@ -312,44 +337,123 @@ def guess_filename(url: str, content_type: Optional[str]) -> str:
     return name or "download"
 
 
-def extract_best_format(formats: list[dict]) -> Optional[str]:
-    """Pick the highest-quality progressive (audio+video muxed) URL."""
-    if not formats:
-        return None
-        
-    # We must exclude HLS (.m3u8) and DASH playlists because the proxy and browser 
-    # cannot stream or download them as single MP4 files.
-    direct_formats = [
-        f for f in formats 
-        if "m3u8" not in f.get("protocol", "") 
-        and "dash" not in f.get("protocol", "")
-        and ".m3u8" not in f.get("url", "")
-    ]
-    
-    # If the site ONLY provides HLS, we fallback to it (though it will cause issues)
-    candidates = direct_formats if direct_formats else formats
+def _has_codec(value: Optional[str]) -> bool:
+    """
+    Return True only when yt-dlp positively identifies a codec.
 
-    # Prefer formats with both video + audio, sorted by height
-    combined = [
-        f for f in candidates
-        if f.get("vcodec") not in (None, "none")
-        and f.get("acodec") not in (None, "none")
-        and f.get("url")
+    Instagram sometimes reports both vcodec and acodec as "unknown" for a
+    video-only MP4. Treating "unknown" as present made ReelPanda mistake a
+    silent source file for a muxed audio/video file.
+    """
+    return isinstance(value, str) and value.strip().lower() not in {
+        "", "none", "unknown",
+    }
+
+
+def _format_number(fmt: dict, key: str) -> float:
+    try:
+        return float(fmt.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def extract_best_formats(formats: list[dict]) -> tuple[Optional[str], Optional[str]]:
+    """
+    Select a video URL and, when needed, a separate audio URL.
+
+    Prefer the best video-only + audio-only pair over a lower-quality
+    progressive format. Keep HLS formats as a last resort; FFmpeg can read
+    supported manifests when creating the final downloadable MP4.
+    """
+    if not formats:
+        return None, None
+
+    usable = [fmt for fmt in formats if isinstance(fmt, dict) and fmt.get("url")]
+    if not usable:
+        return None, None
+
+    # DASH segment manifests are not directly usable media URLs. Keep normal
+    # progressive HTTP formats, while excluding both yt-dlp's explicit DASH
+    # protocol and fragment-based representations.
+    usable = [
+        fmt for fmt in usable
+        if str(fmt.get("protocol") or "").lower() != "http_dash_segments"
+        and not fmt.get("fragments")
     ]
+    if not usable:
+        return None, None
+
+    # Prefer direct formats, but do not throw away all alternatives if the
+    # extractor exposes only a manifest URL.
+    direct = [
+        fmt for fmt in usable
+        if "m3u8" not in str(fmt.get("protocol", "")).lower()
+        and ".m3u8" not in str(fmt.get("url", "")).lower()
+    ]
+    candidates = direct or usable
+
+    video_only = [
+        fmt for fmt in candidates
+        if _has_codec(fmt.get("vcodec")) and not _has_codec(fmt.get("acodec"))
+    ]
+    audio_only = [
+        fmt for fmt in candidates
+        if _has_codec(fmt.get("acodec")) and not _has_codec(fmt.get("vcodec"))
+    ]
+    combined = [
+        fmt for fmt in candidates
+        if _has_codec(fmt.get("vcodec")) and _has_codec(fmt.get("acodec"))
+    ]
+
+    if video_only and audio_only:
+        best_video = max(
+            video_only,
+            key=lambda fmt: (
+                _format_number(fmt, "height"),
+                _format_number(fmt, "fps"),
+                _format_number(fmt, "tbr"),
+                _format_number(fmt, "filesize") or _format_number(fmt, "filesize_approx"),
+            ),
+        )
+        best_audio = max(
+            audio_only,
+            key=lambda fmt: (
+                _format_number(fmt, "abr"),
+                _format_number(fmt, "asr"),
+                _format_number(fmt, "tbr"),
+                _format_number(fmt, "filesize") or _format_number(fmt, "filesize_approx"),
+            ),
+        )
+        return best_video["url"], best_audio["url"]
+
     if combined:
-        best = max(combined, key=lambda f: f.get("height") or 0)
-        return best["url"]
-    
-    # Fallback 1: any format with video
-    video_only = [f for f in candidates if f.get("vcodec") not in (None, "none") and f.get("url")]
+        best = max(
+            combined,
+            key=lambda fmt: (
+                _format_number(fmt, "height"),
+                _format_number(fmt, "fps"),
+                _format_number(fmt, "tbr"),
+                _format_number(fmt, "filesize") or _format_number(fmt, "filesize_approx"),
+            ),
+        )
+        return best["url"], None
+
     if video_only:
-        return max(video_only, key=lambda f: f.get("height") or 0)["url"]
-        
-    # Fallback 2: anything with a URL
-    for f in reversed(candidates):
-        if f.get("url"):
-            return f["url"]
-    return None
+        best = max(
+            video_only,
+            key=lambda fmt: (
+                _format_number(fmt, "height"),
+                _format_number(fmt, "fps"),
+                _format_number(fmt, "tbr"),
+                _format_number(fmt, "filesize") or _format_number(fmt, "filesize_approx"),
+            ),
+        )
+        return best["url"], None
+
+    # Audio-only and unusual extractor formats retain the previous fallback
+    # behavior rather than making the entire post disappear.
+    best = max(candidates, key=lambda fmt: _format_number(fmt, "tbr"))
+    return best["url"], None
 
 
 def _flatten_entries(info: dict) -> list[dict]:
@@ -394,6 +498,9 @@ class MediaItem(BaseModel):
     width: Optional[int] = None
     height: Optional[int] = None
     duration: Optional[float] = None
+    original_index: Optional[int] = None
+    # Present when the extractor exposes separate video-only and audio-only streams.
+    audio_url: Optional[str] = None
 
 
 class FetchResponse(BaseModel):
@@ -425,6 +532,7 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
     """
     media_type = "image"
     media_url: Optional[str] = None
+    media_audio_url: Optional[str] = None
 
     # ── Strategy 1: formats array (most videos) ──────────────
     if entry.get("formats"):
@@ -432,15 +540,21 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
             media_type = "video"
         elif any(f.get("acodec") not in (None, "none", "") for f in entry["formats"] if f.get("url")):
             media_type = "video"
-        media_url = extract_best_format(entry["formats"])
+        media_url, media_audio_url = extract_best_formats(entry["formats"])
 
     # ── Strategy 2: requested_formats (yt-dlp best-pick) ─────
-    if not media_url and entry.get("requested_formats"):
-        if _has_video_formats(entry["requested_formats"]):
+    # A previous strategy may have selected a video-only URL. Still inspect
+    # requested_formats so we can fill in a missing companion audio stream.
+    if entry.get("requested_formats") and (not media_url or not media_audio_url):
+        if _has_video_formats(entry["requested_formats"]) or any(
+            f.get("acodec") not in (None, "none", "") for f in entry["requested_formats"] if f.get("url")
+        ):
             media_type = "video"
-        elif any(f.get("acodec") not in (None, "none", "") for f in entry["requested_formats"] if f.get("url")):
-            media_type = "video"
-        media_url = extract_best_format(entry["requested_formats"])
+        requested_url, requested_audio_url = extract_best_formats(entry["requested_formats"])
+        if not media_url:
+            media_url = requested_url
+        if not media_audio_url:
+            media_audio_url = requested_audio_url
 
     # ── Strategy 3: direct url field ─────────────────────────
     if not media_url and entry.get("url"):
@@ -478,7 +592,33 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
         width=entry.get("width"),
         height=entry.get("height"),
         duration=entry.get("duration"),
+        audio_url=media_audio_url,
     )
+
+
+def _flatten_indexed_entries(info: dict) -> list[tuple[int, dict]]:
+    """Flatten playlist leaves while retaining their original playlist position."""
+    indexed: list[tuple[int, dict]] = []
+    next_index = 0
+
+    def visit(node: dict) -> None:
+        nonlocal next_index
+        if "entries" in node:
+            for child in node.get("entries") or []:
+                if isinstance(child, dict) and "entries" in child:
+                    visit(child)
+                else:
+                    index = next_index
+                    next_index += 1
+                    if isinstance(child, dict):
+                        indexed.append((index, child))
+            return
+        index = next_index
+        next_index += 1
+        indexed.append((index, node))
+
+    visit(info)
+    return indexed
 
 
 def run_yt_dlp(url: str) -> dict:
@@ -498,11 +638,16 @@ def run_yt_dlp(url: str) -> dict:
     is_youtube = "youtube.com" in url or "youtu.be" in url
 
     if is_instagram:
-        # Let yt-dlp's Instagram extractor manage its own headers
-        # and browser impersonation.
+        # Let yt-dlp's Instagram extractor manage its own headers. Binding
+        # requests to IPv4 can make Instagram expose the separate DASH audio
+        # format that is missing on some IPv6 paths.
         opts.pop("http_headers", None)
-        opts.pop("impersonate", None)
+        # Keep yt-dlp's browser impersonation enabled. Its current logged-out
+        # Instagram extractor only runs the Polaris GraphQL request when
+        # impersonation is available; removing this option disables the
+        # DASH-manifest path that can expose separate audio.
         opts["extractor_args"].pop("instagram", None)
+        opts["source_address"] = "0.0.0.0"
     else:
         # Set dynamic Referer header matching the target site
         opts["http_headers"] = _make_headers_for_url(url)
@@ -513,6 +658,18 @@ def run_yt_dlp(url: str) -> dict:
         return info or {}
     except yt_dlp.utils.DownloadError as exc:
         err_str = str(exc)
+
+        # If IPv4 cannot reach the source on this host, retry once using the
+        # system's default address selection rather than failing extraction.
+        if is_instagram and opts.get("source_address"):
+            fallback_opts = dict(opts)
+            fallback_opts.pop("source_address", None)
+            try:
+                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                return info or {}
+            except yt_dlp.utils.YoutubeDLError:
+                pass
 
         # ── YouTube retry with individual clients ──────────────────────
         if not is_youtube or "player response" not in err_str.lower():
@@ -537,6 +694,11 @@ def run_yt_dlp(url: str) -> dict:
         # All clients exhausted
         raise last_exc
     except yt_dlp.utils.YoutubeDLError:
+        # Instagram's current logged-out extractor requires impersonation to
+        # reach its Polaris GraphQL/DASH path. Do not silently retry it without
+        # that capability after a non-DownloadError exception.
+        if is_instagram:
+            raise
         opts.pop("impersonate", None)
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -682,12 +844,13 @@ async def fetch_info(payload: FetchRequest):
         media_items: list[MediaItem] = []
 
         if info:
-            leaves = _flatten_entries(info)
+            leaves = _flatten_indexed_entries(info)
             last_exc: Optional[Exception] = None
 
-            for leaf in leaves:
+            for original_index, leaf in leaves:
                 try:
                     item = _build_media_item_from_entry(leaf)
+                    item.original_index = original_index
                     media_items.append(item)
                 except Exception as exc:
                     last_exc = exc
@@ -726,8 +889,8 @@ async def fetch_info(payload: FetchRequest):
                     status_code=404,
                     detail={
                         "code": "no_media",
-                        "message": "Instagram requires authentication to access this post.",
-                        "hint": "Try again in a moment, or ensure the post is publicly accessible.",
+                        "message": "We couldn't retrieve this Instagram post.",
+                        "hint": "The post may be private or unavailable, or Instagram may be temporarily restricting automated access. Check that it is public and try again later.",
                     },
                 )
 
@@ -755,6 +918,374 @@ async def fetch_info(payload: FetchRequest):
             "message": "Something went wrong on our end.",
             "hint": "Please try again in a moment.",
         })
+
+
+@app.get("/api/download-instagram")
+async def download_instagram(
+    source_url: str = Query(..., description="Original Instagram post, Reel, or IGTV URL"),
+    filename: Optional[str] = Query(None, description="MP4 download filename"),
+    media_index: int = Query(0, ge=0, le=100, description="Zero-based media position for Instagram carousels"),
+):
+    """
+    Download an Instagram video post, Reel, or IGTV item through yt-dlp instead
+    of proxying the initial metadata URL. yt-dlp selects available video/audio
+    tracks and invokes FFmpeg when required. FFprobe verifies that the result
+    contains both video and audio before the file is returned. media_index selects a carousel
+    item using yt-dlp's one-based playlist_items option.
+    """
+    try:
+        normalized_url = sanitize_url(source_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    parsed = urllib.parse.urlsplit(normalized_url)
+    if (parsed.hostname or "").lower() not in {"instagram.com", "www.instagram.com"}:
+        raise HTTPException(status_code=400, detail="Only Instagram URLs are accepted by this download route.")
+    if not _is_supported_instagram_video_url(normalized_url):
+        raise HTTPException(
+            status_code=400,
+            detail="This audio-preserving download route supports Instagram video posts, Reels, and IGTV links.",
+        )
+
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise HTTPException(
+            status_code=503,
+            detail="Audio verification is unavailable because FFprobe is not installed on this server.",
+        )
+
+    output_name = os.path.basename(filename or "reelpanda_instagram_reel.mp4").strip()
+    output_name = re.sub(r"[^A-Za-z0-9._ -]", "_", output_name)
+    if not output_name.lower().endswith(".mp4"):
+        output_name = f"{os.path.splitext(output_name)[0]}.mp4"
+
+    temp_root = tempfile.mkdtemp(prefix="reelpanda-instagram-")
+
+    def find_downloaded_videos(download_dir: str, info: dict) -> list[str]:
+        possible_paths = [
+            info.get("filepath"),
+            info.get("_filename"),
+        ]
+        candidates = []
+        for path in possible_paths:
+            if path and os.path.isfile(path) and os.path.getsize(path) > 0:
+                candidates.append(path)
+
+        for name in os.listdir(download_dir):
+            path = os.path.join(download_dir, name)
+            if os.path.splitext(name)[1].lower() in {".mp4", ".mkv", ".mov", ".m4v", ".webm"}:
+                if os.path.isfile(path) and os.path.getsize(path) > 0:
+                    candidates.append(path)
+
+        # Preserve insertion order while removing duplicates; prefer yt-dlp's
+        # postprocessed filepath before any intermediate stream files.
+        return list(dict.fromkeys(candidates))
+
+    def probe_media(path: str, ffprobe: str) -> tuple[bool, str]:
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            return False, "Downloaded media is missing or empty"
+        try:
+            probe = subprocess.run(
+                [
+                    ffprobe,
+                    "-v", "error",
+                    "-show_entries", "stream=codec_type",
+                    "-of", "json",
+                    path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if probe.returncode != 0:
+                return False, (probe.stderr or "FFprobe could not inspect the downloaded media")[-1000:]
+            try:
+                result = json.loads(probe.stdout or "")
+                streams = result.get("streams") if isinstance(result, dict) else None
+                if not isinstance(streams, list):
+                    return False, "FFprobe returned malformed stream data"
+                stream_types = {
+                    stream.get("codec_type") for stream in streams if isinstance(stream, dict)
+                }
+                if {"video", "audio"}.issubset(stream_types):
+                    return True, ""
+                return False, "Downloaded media must contain both video and audio streams"
+            except (TypeError, ValueError):
+                return False, "FFprobe returned malformed stream data"
+        except subprocess.TimeoutExpired:
+            return False, "FFprobe timed out while checking the downloaded media"
+
+    def describe_formats(info: dict) -> dict:
+        def summarize(fmt: dict) -> dict:
+            return {
+                "format_id": fmt.get("format_id"),
+                "ext": fmt.get("ext"),
+                "protocol": fmt.get("protocol"),
+                "vcodec": fmt.get("vcodec"),
+                "acodec": fmt.get("acodec"),
+                "height": fmt.get("height"),
+                "has_fragments": bool(fmt.get("fragments")),
+            }
+
+        requested = info.get("requested_downloads") or []
+        return {
+            "yt_dlp_version": getattr(yt_dlp, "__version__", "unknown"),
+            "impersonate_enabled": bool(YDL_OPTS_BASE.get("impersonate")),
+            "formats": [summarize(fmt) for fmt in (info.get("formats") or [])[:30]],
+            "selected": [
+                summarize(item)
+                for item in requested
+                if isinstance(item, dict)
+            ],
+        }
+
+    def download_attempt(download_dir: str, source_address: Optional[str]) -> tuple[Optional[str], str]:
+        os.makedirs(download_dir, exist_ok=True)
+        opts = dict(YDL_OPTS_BASE)
+        opts["extractor_args"] = {
+            key: dict(value) for key, value in YDL_OPTS_BASE.get("extractor_args", {}).items()
+        }
+        opts.pop("http_headers", None)
+        # Do not remove impersonate here: the Instagram extractor's
+        # logged-out Polaris GraphQL path is gated on this capability.
+        opts.pop("skip_download", None)
+        opts.pop("cookiefile", None)
+        opts.update({
+            "quiet": True,
+            "no_warnings": True,
+            # Allow Instagram carousel extraction, but download only the
+            # selected entry. For a single-video post this option is harmless.
+            "noplaylist": False,
+            "playlist_items": str(media_index + 1),
+            # Prefer separately identified video + audio. Fall back to a
+            # single combined format only when yt-dlp cannot form that pair.
+            "format": "bv+ba/b",
+            "merge_output_format": "mp4",
+            "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
+            "writethumbnail": False,
+            "writeinfojson": False,
+            "writesubtitles": False,
+            "writeautomaticsub": False,
+            "overwrites": True,
+            "retries": 2,
+            "fragment_retries": 2,
+        })
+        # Honour the normal cookiefile option when an operator has explicitly
+        # supplied one, while never requiring or bundling login credentials.
+        cookie_path = os.path.join(os.getcwd(), "cookies.txt")
+        if os.path.isfile(cookie_path):
+            opts["cookiefile"] = cookie_path
+        if source_address:
+            opts["source_address"] = source_address
+
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(normalized_url, download=True) or {}
+
+            logger.info(
+                "[instagram-download] Extraction diagnostics: %s",
+                describe_formats(info),
+            )
+
+            candidates = find_downloaded_videos(download_dir, info)
+            if not candidates:
+                return None, "yt-dlp finished without producing a video file"
+
+            last_probe_error = ""
+            for video_path in candidates:
+                is_complete_media, probe_error = probe_media(video_path, ffprobe)
+                if is_complete_media:
+                    return video_path, ""
+                if probe_error:
+                    last_probe_error = probe_error
+
+            if last_probe_error:
+                return None, last_probe_error
+            return None, "yt-dlp produced media files, but none contained both video and audio streams"
+        except yt_dlp.utils.DownloadError as exc:
+            return None, str(exc)[-1500:]
+        except subprocess.TimeoutExpired:
+            return None, "FFprobe timed out while checking the downloaded video"
+
+    try:
+        # Try IPv4 first because Instagram has been observed to omit DASH audio
+        # on some IPv6 routes. If that fails or returns a silent asset, retry
+        # once using the host's default address selection.
+        attempts = [
+            ("0.0.0.0", os.path.join(temp_root, "ipv4")),
+            (None, os.path.join(temp_root, "default-route")),
+        ]
+        last_reason = ""
+        verified_path: Optional[str] = None
+
+        for source_address, attempt_dir in attempts:
+            path, reason = await asyncio.to_thread(download_attempt, attempt_dir, source_address)
+            if path:
+                verified_path = path
+                break
+            last_reason = reason
+            logger.warning(
+                "[instagram-download] Attempt using %s did not produce verified audio/video: %s",
+                source_address or "default route",
+                reason,
+            )
+
+        if not verified_path:
+            logger.warning("[instagram-download] No audio/video file found for %s (media_index=%d)", normalized_url, media_index)
+            raise HTTPException(
+                status_code=422,
+                detail="Instagram did not provide an audio track for this video. The available source may be silent or Instagram may be restricting audio metadata for this request. Try again later.",
+            )
+
+        return FileResponse(
+            verified_path,
+            media_type="video/mp4",
+            filename=output_name,
+            background=BackgroundTask(shutil.rmtree, temp_root, ignore_errors=True),
+        )
+
+    except HTTPException:
+        shutil.rmtree(temp_root, ignore_errors=True)
+        raise
+    except Exception as exc:
+        shutil.rmtree(temp_root, ignore_errors=True)
+        logger.error("Instagram download pipeline failed: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Instagram video processing failed unexpectedly.")
+
+
+@app.get("/api/download-merge")
+async def download_merge(
+    video_url: str = Query(..., description="Direct video-only media URL"),
+    audio_url: str = Query(..., description="Direct audio-only media URL"),
+    filename: Optional[str] = Query(None, description="MP4 download filename"),
+    source_url: Optional[str] = Query(None, description="Original post URL used as Referer"),
+):
+    """
+    Mux separate source streams into one MP4 with FFmpeg.
+
+    FFmpeg reads the remote URLs directly, so it can handle supported HLS/DASH
+    manifests and their segments. Only the completed MP4 is staged locally.
+    """
+    if not video_url.startswith(("http://", "https://")) or not audio_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Invalid media URL.")
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(
+            status_code=503,
+            detail="Audio merging is unavailable because FFmpeg is not installed on this server.",
+        )
+
+    output_name = os.path.basename(filename or "reelpanda_video.mp4").strip()
+    output_name = re.sub(r"[^A-Za-z0-9._ -]", "_", output_name)
+    if not output_name.lower().endswith(".mp4"):
+        output_name = f"{os.path.splitext(output_name)[0]}.mp4"
+
+    referer = "https://www.instagram.com/"
+    if source_url:
+        parsed_source = urllib.parse.urlparse(source_url)
+        if parsed_source.scheme in ("http", "https") and parsed_source.netloc:
+            referer = f"{parsed_source.scheme}://{parsed_source.netloc}/"
+
+    # FFmpeg's HTTP input protocol accepts CRLF-delimited custom headers.
+    request_headers = (
+        f"User-Agent: {SPOOF_HEADERS['User-Agent']}\r\n"
+        "Accept: */*\r\n"
+        f"Accept-Language: {SPOOF_HEADERS['Accept-Language']}\r\n"
+        f"Referer: {referer}\r\n"
+    )
+
+    temp_dir = tempfile.mkdtemp(prefix="reelpanda-merge-")
+    output_path = os.path.join(temp_dir, "merged.mp4")
+    max_output_bytes = int(os.getenv("MAX_MERGE_OUTPUT_BYTES", str(512 * 1024 * 1024)))
+
+    base_command = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel", "error",
+        "-y",
+        "-rw_timeout", "120000000",
+        "-headers", request_headers,
+        "-i", video_url,
+        "-rw_timeout", "120000000",
+        "-headers", request_headers,
+        "-i", audio_url,
+        "-map", "0:v:0",
+        "-map", "1:a:0",
+    ]
+
+    def run_ffmpeg_merge() -> subprocess.CompletedProcess:
+        # First attempt a lossless stream copy. If the source audio codec is
+        # not MP4-compatible, retry with AAC while copying the video unchanged.
+        lossless_command = [
+            *base_command,
+            "-c", "copy",
+            "-movflags", "+faststart",
+            "-fs", str(max_output_bytes),
+            output_path,
+        ]
+        result = subprocess.run(
+            lossless_command,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        if result.returncode == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) > 0:
+            return result
+
+        try:
+            os.remove(output_path)
+        except FileNotFoundError:
+            pass
+
+        compatible_command = [
+            *base_command,
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-movflags", "+faststart",
+            "-fs", str(max_output_bytes),
+            output_path,
+        ]
+        return subprocess.run(
+            compatible_command,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+
+    try:
+        result = await asyncio.to_thread(run_ffmpeg_merge)
+        output_size = os.path.getsize(output_path) if os.path.isfile(output_path) else 0
+        if output_size >= max_output_bytes:
+            raise HTTPException(status_code=413, detail="The merged MP4 exceeds the configured output size limit.")
+        if result.returncode != 0 or output_size == 0:
+            logger.error("FFmpeg merge failed (exit=%s): %s", result.returncode, (result.stderr or "")[-4000:])
+            raise HTTPException(
+                status_code=502,
+                detail="The video and audio streams were retrieved, but could not be combined into an MP4.",
+            )
+
+        return FileResponse(
+            output_path,
+            media_type="video/mp4",
+            filename=output_name,
+            background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
+        )
+
+    except HTTPException:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise HTTPException(status_code=504, detail="Combining the audio and video streams took too long.")
+    except Exception as exc:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        logger.error("Unexpected audio merge failure: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Something went wrong while combining the audio and video streams.")
 
 
 @app.get("/api/download-proxy")

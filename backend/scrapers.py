@@ -43,7 +43,7 @@ class InstagramDirectScraper(BaseScraper):
         if not HAS_CURL_CFFI:
             return None
 
-        shortcode_match = re.search(r'instagram\.com/(?:p|reel|tv)/([a-zA-Z0-9_-]+)', url)
+        shortcode_match = re.search(r'instagram\.com/(?:p|reels?|tv)/([a-zA-Z0-9_-]+)', url)
         if not shortcode_match:
             return None
         shortcode = shortcode_match.group(1)
@@ -57,11 +57,261 @@ class InstagramDirectScraper(BaseScraper):
             print(f"[{self.name}] Failed: {e}")
             return None
 
+    @staticmethod
+    def _format_has_codec(value: Optional[str]) -> bool:
+        return isinstance(value, str) and value.strip().lower() not in ("", "none", "unknown")
+
+    def _parse_dash_formats(self, manifest: str, video_id: str) -> list[dict]:
+        """Use yt-dlp's own MPD parser so DASH audio representations are preserved."""
+        if not manifest:
+            return []
+        try:
+            import yt_dlp
+
+            with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
+                instagram_ie = ydl.get_info_extractor("Instagram")
+                mpd = instagram_ie._parse_xml(manifest, video_id)
+                return instagram_ie._parse_mpd_formats(mpd, mpd_id="dash") or []
+        except Exception as exc:
+            print(f"[{self.name}] Could not parse Instagram DASH manifest: {exc}")
+            return []
+
+    def _product_media_to_item(self, product_media: dict, shortcode: str) -> Optional[dict]:
+        """Convert Polaris media to safe direct URLs, preserving normal preview URLs."""
+        versions = product_media.get("video_versions") or []
+        formats = [
+            {
+                "url": version.get("url"),
+                "width": version.get("width"),
+                "height": version.get("height"),
+                "vcodec": product_media.get("video_codec"),
+                "acodec": "none" if product_media.get("has_audio") is False else None,
+            }
+            for version in versions
+            if version.get("url")
+        ]
+
+        manifest = product_media.get("video_dash_manifest")
+        if isinstance(manifest, str) and manifest.strip():
+            dash_video_id = shortcode
+            if product_media.get("pk") is not None:
+                try:
+                    from yt_dlp.extractor.instagram import _pk_to_id
+                    dash_video_id = _pk_to_id(product_media["pk"])
+                except Exception:
+                    pass
+            formats.extend(self._parse_dash_formats(manifest, dash_video_id))
+
+        # MPD representations using SegmentTemplate/SegmentList are not
+        # standalone files: yt-dlp represents them as a base URL plus a
+        # fragments[] collection. Do not pass those base URLs to the HTTP
+        # proxy or the simple two-URL merge endpoint.
+        direct_formats = [
+            fmt for fmt in formats
+            if fmt.get("url")
+            and not fmt.get("fragments")
+            and fmt.get("protocol") != "http_dash_segments"
+        ]
+
+        videos = [
+            fmt for fmt in direct_formats
+            if self._format_has_codec(fmt.get("vcodec"))
+            and not self._format_has_codec(fmt.get("acodec"))
+        ]
+        audios = [
+            fmt for fmt in direct_formats
+            if self._format_has_codec(fmt.get("acodec"))
+            and not self._format_has_codec(fmt.get("vcodec"))
+        ]
+        combined = [
+            fmt for fmt in direct_formats
+            if self._format_has_codec(fmt.get("vcodec"))
+            and self._format_has_codec(fmt.get("acodec"))
+        ]
+
+        best_version = max(
+            versions,
+            key=lambda version: (version.get("width") or 0) * (version.get("height") or 0),
+            default={},
+        )
+        # Keep a progressive URL for preview/fallback. The actual Instagram
+        # Reel download route re-runs yt-dlp against the original post URL,
+        # allowing yt-dlp to fetch DASH fragments and merge audio correctly.
+        progressive_url = product_media.get("video_url") or best_version.get("url")
+        thumbnail = self._product_thumbnail(product_media)
+
+        if videos and audios:
+            video = max(videos, key=lambda fmt: (fmt.get("height") or 0, fmt.get("tbr") or 0))
+            audio = max(audios, key=lambda fmt: (fmt.get("abr") or 0, fmt.get("tbr") or 0))
+            return {
+                "type": "video",
+                "url": progressive_url or video["url"],
+                "audio_url": audio["url"],
+                "title": "Instagram Media",
+                "thumbnail": thumbnail,
+            }
+
+        if combined:
+            combined_video = max(combined, key=lambda fmt: (fmt.get("height") or 0, fmt.get("tbr") or 0))
+            return {
+                "type": "video",
+                "url": progressive_url or combined_video["url"],
+                "title": "Instagram Media",
+                "thumbnail": thumbnail,
+            }
+
+        if progressive_url:
+            return {
+                "type": "video",
+                "url": progressive_url,
+                "title": "Instagram Media",
+                "thumbnail": thumbnail,
+            }
+
+        if videos:
+            video = max(videos, key=lambda fmt: (fmt.get("height") or 0, fmt.get("tbr") or 0))
+            return {
+                "type": "video",
+                "url": video["url"],
+                "title": "Instagram Media",
+                "thumbnail": thumbnail,
+            }
+
+        return {
+            "type": "image",
+            "url": thumbnail,
+            "title": "Instagram Media",
+            "thumbnail": thumbnail,
+        } if thumbnail else None
+
+    @staticmethod
+    def _product_thumbnail(product_media: dict) -> Optional[str]:
+        image_versions = product_media.get("image_versions2") or {}
+        candidates = (
+            image_versions.get("candidates")
+            or product_media.get("thumbnail_versions")
+            or []
+        )
+        valid = [candidate for candidate in candidates if candidate.get("url")]
+        if not valid:
+            return product_media.get("display_url")
+        return max(
+            valid,
+            key=lambda candidate: (candidate.get("width") or 0) * (candidate.get("height") or 0),
+        ).get("url")
+
+    def _parse_product(self, product_info: dict, shortcode: str) -> Optional[list[dict]]:
+        carousel = product_info.get("carousel_media")
+        media_nodes = carousel if isinstance(carousel, list) and carousel else [product_info]
+        items = []
+        for node in media_nodes:
+            if not isinstance(node, dict):
+                continue
+            item = self._product_media_to_item(node, shortcode)
+            if item and item.get("url"):
+                items.append(item)
+        return items or None
+
+    def _fetch_polaris_product(self, session, shortcode: str, source_url: str) -> Optional[list[dict]]:
+        """
+        Use yt-dlp's current logged-out Polaris GraphQL flow. The older
+        xdt_shortcode_media doc_id used below no longer returns the richest
+        product-media shape on every Instagram response.
+        """
+        import json
+        try:
+            from yt_dlp.extractor.instagram import _id_to_pk
+            media_id = str(_id_to_pk(shortcode))
+        except Exception as exc:
+            print(f"[{self.name}] Could not decode Instagram shortcode: {exc}")
+            return None
+
+        root = session.get("https://www.instagram.com/")
+        if root.status_code != 200:
+            return None
+
+        lsd_match = re.search(
+            r'<script\b[^>]*\bid="__eqmc"[^>]*>(\{.+?\})</script>',
+            root.text,
+            re.DOTALL,
+        )
+        lsd_token = None
+        if lsd_match:
+            try:
+                lsd_token = json.loads(lsd_match.group(1)).get("l")
+            except Exception:
+                pass
+        if not lsd_token:
+            fallback = re.search(r'\["LSD",\[\],\{"token":"([^"]+)"', root.text)
+            lsd_token = fallback.group(1) if fallback else None
+        if not lsd_token:
+            return None
+
+        api_headers = {
+            "X-IG-App-ID": "936619743392459",
+            "X-ASBD-ID": "359341",
+            "X-IG-WWW-Claim": "0",
+            "Origin": "https://www.instagram.com",
+            "Accept": "*/*",
+            "Referer": source_url,
+            "X-Requested-With": "XMLHttpRequest",
+        }
+
+        try:
+            access = session.get(
+                "https://www.instagram.com/api/v1/web/get_ruling_for_content/",
+                params={"content_type": "MEDIA", "target_id": media_id},
+                headers=api_headers,
+            )
+            try:
+                access_status = access.json().get("status")
+            except Exception:
+                access_status = None
+            csrf_token = session.cookies.get("csrftoken")
+            if access.status_code != 200 or access_status != "ok" or not csrf_token:
+                return None
+
+            api_headers.update({
+                "X-FB-Friendly-Name": "PolarisLoggedOutDesktopWWWPostRootContentQuery",
+                "X-CSRFToken": csrf_token,
+                "X-FB-LSD": lsd_token,
+            })
+            payload = {
+                "lsd": lsd_token,
+                "fb_api_caller_class": "RelayModern",
+                "fb_api_req_friendly_name": "PolarisLoggedOutDesktopWWWPostRootContentQuery",
+                "server_timestamps": "true",
+                "variables": json.dumps({"media_id": media_id}, separators=(",", ":")),
+                "doc_id": "27130156389949648",
+            }
+            response = session.post(
+                "https://www.instagram.com/api/graphql",
+                headers=api_headers,
+                data=payload,
+            )
+            if response.status_code != 200:
+                print(f"[{self.name}] Polaris GraphQL returned {response.status_code}")
+                return None
+            media = response.json().get("data", {}).get("xig_polaris_media") or {}
+            product_info = media.get("if_not_gated_logged_out")
+            if not isinstance(product_info, dict):
+                return None
+            return self._parse_product(product_info, shortcode)
+        except Exception as exc:
+            print(f"[{self.name}] Polaris GraphQL extraction failed: {exc}")
+            return None
+
     def _sync_fetch(self, shortcode: str, source_url: str) -> Optional[list[dict]]:
         session = curl_requests.Session()
         session.impersonate = 'chrome124'
 
-        # Step 1: Fetch the post page to get CSRF token + session cookies
+        # First use Instagram's current Polaris endpoint. It can expose the
+        # video_dash_manifest with separate audio and video representations.
+        product_items = self._fetch_polaris_product(session, shortcode, source_url)
+        if product_items:
+            return product_items
+
+        # Legacy GraphQL/embed fallbacks for responses still using the older shape.
         page = session.get(source_url)
         if page.status_code != 200:
             return None

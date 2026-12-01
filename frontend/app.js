@@ -251,8 +251,8 @@ function validatePlatformUrl(rawUrl) {
       msg: "This doesn't look like an Instagram post. The URL should contain /p/ — e.g. instagram.com/p/XXXXXXX/",
     },
     "opt-ig-reel": {
-      re: /instagram\.com\/reel\//i,
-      msg: "This doesn't look like an Instagram Reel. The URL should contain /reel/ — e.g. instagram.com/reel/XXXXXXX/",
+      re: /instagram\.com\/reels?\//i,
+      msg: "This doesn't look like an Instagram Reel. The URL should contain /reel/ or /reels/ — e.g. instagram.com/reels/XXXXXXX/",
     },
     "opt-fb-reel": {
       re: /(facebook\.com\/reel\/|fb\.watch\/)/i,
@@ -424,7 +424,13 @@ function buildMediaCard(item, index) {
   const ext = isVideo ? ".mp4" : ".jpg";
   const fileName = `downsnap_${item.type}_${index + 1}${ext}`;
   dlBtn.id = `dl-btn-${index}`;
-  dlBtn.href = buildProxyUrl(item.url, fileName);
+  const activeInput = getActiveInput();
+  const sourceUrl = activeInput ? activeInput.value.trim() : "";
+  dlBtn.href = isVideo && isInstagramVideoSource(sourceUrl)
+    ? buildInstagramDownloadUrl(sourceUrl, fileName, item.original_index ?? index)
+    : isVideo && item.audio_url
+      ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
+      : buildProxyUrl(item.url, fileName);
   dlBtn.download = fileName;
   dlBtn.rel = "noopener noreferrer";
   dlBtn.className = `dl-btn${isVideo ? "" : " photo-btn"}`;
@@ -464,6 +470,44 @@ function buildProxyUrl(mediaUrl, filename) {
   const sourceUrl = input ? input.value.trim() : "";
   if (sourceUrl) params.set("source_url", sourceUrl);
   return `${API_BASE}/api/download-proxy?${params.toString()}`;
+}
+
+function isInstagramVideoSource(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const isInstagramHost = ["instagram.com", "www.instagram.com"].includes(
+      parsed.hostname.toLowerCase(),
+    );
+    // Instagram videos can be shared as /p/ posts, /reel(s)/ links, or
+    // legacy /tv/ IGTV URLs. Only individual content permalinks are accepted.
+    return (
+      isInstagramHost &&
+      /^\/(?:reels?|p|tv)\/[A-Za-z0-9_-]+\/?$/i.test(parsed.pathname)
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
+function buildInstagramDownloadUrl(sourceUrl, filename, mediaIndex = 0) {
+  const params = new URLSearchParams({
+    source_url: sourceUrl,
+    media_index: String(mediaIndex),
+  });
+  if (filename) params.set("filename", filename);
+  return `${API_BASE}/api/download-instagram?${params.toString()}`;
+}
+
+function buildAudioMergeUrl(videoUrl, audioUrl, filename) {
+  const params = new URLSearchParams({
+    video_url: videoUrl,
+    audio_url: audioUrl,
+    filename,
+  });
+  const input = getActiveInput();
+  const sourceUrl = input ? input.value.trim() : "";
+  if (sourceUrl) params.set("source_url", sourceUrl);
+  return `${API_BASE}/api/download-merge?${params.toString()}`;
 }
 
 // ═══════════════════════════════════════════════════════

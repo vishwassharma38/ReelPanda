@@ -17,7 +17,7 @@ No watermark · No login · No app · Instant downloads.
 
 ## What is DownSnap?
 
-DownSnap is a self-hosted, open-source media downloader with a clean web interface. It extracts and proxies media directly from the source platform — no watermarks are ever added, no files are stored on the server, and no login is required.
+DownSnap is a self-hosted, open-source media downloader with a clean web interface. It extracts and proxies media directly from source platforms. Separate audio/video streams are temporarily staged for FFmpeg merging, then removed after the download response; ReelPanda does not retain a media library.
 
 **Powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp)** — the industry-standard extraction engine with support for **1800+ websites**.
 
@@ -31,7 +31,7 @@ DownSnap is a self-hosted, open-source media downloader with a clean web interfa
 - ✅ **TikTok, Twitter/X, Vimeo, Reddit, Dailymotion, Twitch, Pinterest** and 1800+ more
 - ✅ Always picks the **highest quality** format (720p / 1080p / 4K)
 - ✅ **Hydra fallback** — multiple scraper engines for Instagram when yt-dlp is blocked
-- ✅ **Streaming proxy** — large video files streamed directly to your browser, nothing stored
+- ✅ **Streaming proxy** — progressive files stream directly; separate audio/video tracks are temporarily staged and deleted after merging
 - ✅ HTTP Range support — video player scrubbing works correctly
 - ✅ Clean, user-friendly error messages — no dev jargon exposed to users
 - ✅ Dark / light theme with system preference detection
@@ -64,6 +64,7 @@ downsnap/
 
 - Python **3.11+**
 - `pip`
+- FFmpeg available on your system PATH (required only when a source provides separate audio and video streams)
 
 ### 1 · Run the backend
 
@@ -80,12 +81,16 @@ pip install -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-The API is now live at **http://localhost:8000**
+The API is now live at **http://localhost:8000**.
+
+FFmpeg merges separate video and audio tracks into a single MP4. ReelPanda binds Instagram metadata extraction to IPv4 because some Instagram routes omit the audio format over IPv6. On Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH. Render's native Python runtime includes FFmpeg, so no extra system package is required there.
 
 | Endpoint | Method | Description |
 |---|---|---|
 | `/api/fetch-info` | `POST` | Extract media metadata from a URL |
-| `/api/download-proxy` | `GET` | Stream a media file to the client |
+| `/api/download-proxy` | `GET` | Stream a progressive media file to the client |
+| `/api/download-merge` | `GET` | Merge separate video/audio streams into an MP4 download |
+| `/api/download-instagram` | `GET` | Download an individual Instagram Reel through yt-dlp and verify its audio track |
 | `/health` | `GET` | Health check |
 | `/docs` | `GET` | Interactive Swagger UI |
 
@@ -170,7 +175,8 @@ Extracts all downloadable media from a public URL.
       "title": null,
       "width": 1080,
       "height": 1920,
-      "duration": 15.2
+      "duration": 15.2,
+      "audio_url": "https://cdn.instagram.com/…"
     },
     {
       "type": "image",
@@ -211,6 +217,28 @@ Proxies a remote media file directly to the browser as a download.
 | `source_url` | `string` | ❌ | Original page URL (used to set `Referer` header) |
 
 Supports HTTP **Range** requests — video scrubbing works natively in the browser.
+
+### `GET /api/download-instagram`
+
+Instagram video posts (`/p/`), Reels (`/reel/` and `/reels/`), and legacy IGTV (`/tv/`) links use yt-dlp's full download pipeline rather than proxying the initial metadata URL. The endpoint tries IPv4 first, retries with the default network route, lets yt-dlp/FFmpeg select and merge the available formats, and uses FFprobe to verify that the finished file actually contains an audio stream. It returns an explicit error instead of silently serving a video-only MP4 when Instagram does not expose audio.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `source_url` | `string` | ✅ | Original Instagram `/reel/` or `/reels/` URL |
+| `filename` | `string` | ❌ | MP4 download filename |
+
+### `GET /api/download-merge`
+
+Used when extraction finds separate video-only and audio-only streams. FFmpeg reads both remote streams, muxes them into one MP4, and stages only the completed output temporarily. ReelPanda deletes that output after the response. Progressive files that already contain audio continue to use `/api/download-proxy`.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `video_url` | `string` | ✅ | Direct video-only stream URL |
+| `audio_url` | `string` | ✅ | Direct audio-only stream URL |
+| `filename` | `string` | ❌ | MP4 download filename |
+| `source_url` | `string` | ❌ | Original post URL, used as the request Referer |
+
+The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be adjusted with `MAX_MERGE_OUTPUT_BYTES`.
 
 ---
 
