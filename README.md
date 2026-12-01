@@ -83,7 +83,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 The API is now live at **http://localhost:8000**.
 
-FFmpeg merges separate video and audio tracks into a single MP4. On Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH. Render's native Python runtime includes FFmpeg, so no extra system package is required there.
+FFmpeg merges separate video and audio tracks into a single MP4. ReelPanda binds Instagram metadata extraction to IPv4 because some Instagram routes omit the audio format over IPv6. On Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH. Render's native Python runtime includes FFmpeg, so no extra system package is required there.
 
 | Endpoint | Method | Description |
 |---|---|---|
