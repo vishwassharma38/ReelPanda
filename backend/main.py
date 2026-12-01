@@ -588,11 +588,13 @@ def run_yt_dlp(url: str) -> dict:
     is_youtube = "youtube.com" in url or "youtu.be" in url
 
     if is_instagram:
-        # Let yt-dlp's Instagram extractor manage its own headers
-        # and browser impersonation.
+        # Let yt-dlp's Instagram extractor manage its own headers. Binding
+        # requests to IPv4 can make Instagram expose the separate DASH audio
+        # format that is missing on some IPv6 paths.
         opts.pop("http_headers", None)
         opts.pop("impersonate", None)
         opts["extractor_args"].pop("instagram", None)
+        opts["source_address"] = "0.0.0.0"
     else:
         # Set dynamic Referer header matching the target site
         opts["http_headers"] = _make_headers_for_url(url)
@@ -901,6 +903,7 @@ async def download_merge(
         "-rw_timeout", "120000000",
         "-headers", request_headers,
         "-i", video_url,
+        "-rw_timeout", "120000000",
         "-headers", request_headers,
         "-i", audio_url,
         "-map", "0:v:0",
@@ -951,7 +954,10 @@ async def download_merge(
 
     try:
         result = await asyncio.to_thread(run_ffmpeg_merge)
-        if result.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+        output_size = os.path.getsize(output_path) if os.path.isfile(output_path) else 0
+        if output_size >= max_output_bytes:
+            raise HTTPException(status_code=413, detail="The merged MP4 exceeds the configured output size limit.")
+        if result.returncode != 0 or output_size == 0:
             logger.error("FFmpeg merge failed (exit=%s): %s", result.returncode, (result.stderr or "")[-4000:])
             raise HTTPException(
                 status_code=502,
