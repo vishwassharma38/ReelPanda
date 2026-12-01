@@ -89,7 +89,7 @@ class InstagramDirectScraper(BaseScraper):
         return max(matching, key=score) if matching else None
 
     def _product_media_to_item(self, product_media: dict, shortcode: str) -> Optional[dict]:
-        """Convert Instagram's Polaris product-media object, including its DASH manifest."""
+        """Convert Polaris media to safe direct URLs, preserving normal preview URLs."""
         versions = product_media.get("video_versions") or []
         formats = [
             {
@@ -107,62 +107,81 @@ class InstagramDirectScraper(BaseScraper):
         if isinstance(manifest, str) and manifest.strip():
             formats.extend(self._parse_dash_formats(manifest, shortcode))
 
-        videos = [
+        # MPD representations using SegmentTemplate/SegmentList are not
+        # standalone files: yt-dlp represents them as a base URL plus a
+        # fragments[] collection. Do not pass those base URLs to the HTTP
+        # proxy or the simple two-URL merge endpoint.
+        direct_formats = [
             fmt for fmt in formats
             if fmt.get("url")
-            and self._format_has_codec(fmt.get("vcodec"))
+            and not fmt.get("fragments")
+            and fmt.get("protocol") != "http_dash_segments"
+        ]
+
+        videos = [
+            fmt for fmt in direct_formats
+            if self._format_has_codec(fmt.get("vcodec"))
             and not self._format_has_codec(fmt.get("acodec"))
         ]
         audios = [
-            fmt for fmt in formats
-            if fmt.get("url")
-            and self._format_has_codec(fmt.get("acodec"))
+            fmt for fmt in direct_formats
+            if self._format_has_codec(fmt.get("acodec"))
             and not self._format_has_codec(fmt.get("vcodec"))
         ]
         combined = [
-            fmt for fmt in formats
-            if fmt.get("url")
-            and self._format_has_codec(fmt.get("vcodec"))
+            fmt for fmt in direct_formats
+            if self._format_has_codec(fmt.get("vcodec"))
             and self._format_has_codec(fmt.get("acodec"))
         ]
+
+        best_version = max(
+            versions,
+            key=lambda version: (version.get("width") or 0) * (version.get("height") or 0),
+            default={},
+        )
+        # Keep a progressive URL for preview/fallback. The actual Instagram
+        # Reel download route re-runs yt-dlp against the original post URL,
+        # allowing yt-dlp to fetch DASH fragments and merge audio correctly.
+        progressive_url = product_media.get("video_url") or best_version.get("url")
+        thumbnail = self._product_thumbnail(product_media)
 
         if videos and audios:
             video = max(videos, key=lambda fmt: (fmt.get("height") or 0, fmt.get("tbr") or 0))
             audio = max(audios, key=lambda fmt: (fmt.get("abr") or 0, fmt.get("tbr") or 0))
             return {
                 "type": "video",
-                "url": video["url"],
+                "url": progressive_url or video["url"],
                 "audio_url": audio["url"],
                 "title": "Instagram Media",
-                "thumbnail": self._product_thumbnail(product_media),
+                "thumbnail": thumbnail,
             }
 
         if combined:
-            video = max(combined, key=lambda fmt: (fmt.get("height") or 0, fmt.get("tbr") or 0))
+            combined_video = max(combined, key=lambda fmt: (fmt.get("height") or 0, fmt.get("tbr") or 0))
+            return {
+                "type": "video",
+                "url": progressive_url or combined_video["url"],
+                "title": "Instagram Media",
+                "thumbnail": thumbnail,
+            }
+
+        if progressive_url:
+            return {
+                "type": "video",
+                "url": progressive_url,
+                "title": "Instagram Media",
+                "thumbnail": thumbnail,
+            }
+
+        if videos:
+            video = max(videos, key=lambda fmt: (fmt.get("height") or 0, fmt.get("tbr") or 0))
             return {
                 "type": "video",
                 "url": video["url"],
                 "title": "Instagram Media",
-                "thumbnail": self._product_thumbnail(product_media),
+                "thumbnail": thumbnail,
             }
 
-        # Prefer Instagram's progressive video URL as a final fallback. Do not
-        # pretend an unknown codec means that this file contains audio.
-        video_url = product_media.get("video_url")
-        if not video_url and versions:
-            video_url = max(
-                versions,
-                key=lambda version: (version.get("width") or 0) * (version.get("height") or 0),
-            ).get("url")
-        if video_url:
-            return {
-                "type": "video",
-                "url": video_url,
-                "title": "Instagram Media",
-                "thumbnail": self._product_thumbnail(product_media),
-            }
-
-        thumbnail = self._product_thumbnail(product_media)
         return {
             "type": "image",
             "url": thumbnail,
