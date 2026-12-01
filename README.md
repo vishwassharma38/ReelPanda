@@ -90,6 +90,7 @@ FFmpeg merges separate video and audio tracks into a single MP4. ReelPanda binds
 | `/api/fetch-info` | `POST` | Extract media metadata from a URL |
 | `/api/download-proxy` | `GET` | Stream a progressive media file to the client |
 | `/api/download-merge` | `GET` | Merge separate video/audio streams into an MP4 download |
+| `/api/download-instagram` | `GET` | Download an individual Instagram Reel through yt-dlp and verify its audio track |
 | `/health` | `GET` | Health check |
 | `/docs` | `GET` | Interactive Swagger UI |
 
@@ -216,6 +217,15 @@ Proxies a remote media file directly to the browser as a download.
 | `source_url` | `string` | ❌ | Original page URL (used to set `Referer` header) |
 
 Supports HTTP **Range** requests — video scrubbing works natively in the browser.
+
+### `GET /api/download-instagram`
+
+Individual Instagram Reels use yt-dlp's full download pipeline rather than proxying the initial metadata URL. The endpoint tries IPv4 first, retries with the default network route, lets yt-dlp/FFmpeg select and merge the available formats, and uses FFprobe to verify that the finished file actually contains an audio stream. It returns an explicit error instead of silently serving a video-only MP4 when Instagram does not expose audio.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `source_url` | `string` | ✅ | Original Instagram `/reel/` or `/reels/` URL |
+| `filename` | `string` | ❌ | MP4 download filename |
 
 ### `GET /api/download-merge`
 
