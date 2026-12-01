@@ -105,7 +105,14 @@ class InstagramDirectScraper(BaseScraper):
 
         manifest = product_media.get("video_dash_manifest")
         if isinstance(manifest, str) and manifest.strip():
-            formats.extend(self._parse_dash_formats(manifest, shortcode))
+            dash_video_id = shortcode
+            if product_media.get("pk") is not None:
+                try:
+                    from yt_dlp.extractor.instagram import _pk_to_id
+                    dash_video_id = _pk_to_id(product_media["pk"])
+                except Exception:
+                    pass
+            formats.extend(self._parse_dash_formats(manifest, dash_video_id))
 
         # MPD representations using SegmentTemplate/SegmentList are not
         # standalone files: yt-dlp represents them as a base URL plus a
@@ -191,8 +198,9 @@ class InstagramDirectScraper(BaseScraper):
 
     @staticmethod
     def _product_thumbnail(product_media: dict) -> Optional[str]:
+        image_versions = product_media.get("image_versions2") or {}
         candidates = (
-            product_media.get("image_versions2", {}).get("candidates")
+            image_versions.get("candidates")
             or product_media.get("thumbnail_versions")
             or []
         )
