@@ -652,6 +652,11 @@ def run_yt_dlp(url: str) -> dict:
         # All clients exhausted
         raise last_exc
     except yt_dlp.utils.YoutubeDLError:
+        # Instagram's current logged-out extractor requires impersonation to
+        # reach its Polaris GraphQL/DASH path. Do not silently retry it without
+        # that capability after a non-DownloadError exception.
+        if is_instagram:
+            raise
         opts.pop("impersonate", None)
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -965,6 +970,7 @@ async def download_instagram(
         requested = info.get("requested_downloads") or []
         return {
             "yt_dlp_version": getattr(yt_dlp, "__version__", "unknown"),
+            "impersonate_enabled": bool(YDL_OPTS_BASE.get("impersonate")),
             "formats": [summarize(fmt) for fmt in (info.get("formats") or [])[:30]],
             "selected": [
                 summarize(item)
