@@ -930,7 +930,7 @@ async def download_merge(
             output_path,
         ]
 
-        async def run_ffmpeg_merge() -> subprocess.CompletedProcess:
+        def run_ffmpeg_merge() -> subprocess.CompletedProcess:
             # First attempt a lossless stream copy. If the source audio codec
             # is not MP4-compatible, retry with AAC audio while copying video.
             result = subprocess.run(command, capture_output=True, text=True, timeout=300, check=False)
