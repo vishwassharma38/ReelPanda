@@ -816,6 +816,34 @@ async def fetch_info(payload: FetchRequest):
                     },
                 )
 
+        # yt-dlp may return a usable progressive URL while omitting Instagram's
+        # separate DASH audio track. Before returning such a video, ask the
+        # current Polaris extractor for the product's video_dash_manifest.
+        if platform == "instagram" and any(
+            item.type == "video" and not item.audio_url for item in media_items
+        ):
+            try:
+                from scrapers import instagram_direct_fetch
+
+                direct_items = await instagram_direct_fetch(url)
+                direct_videos = [
+                    item for item in (direct_items or [])
+                    if item.get("type") == "video" and item.get("audio_url") and item.get("url")
+                ]
+                if direct_videos:
+                    direct_index = 0
+                    for media_item in media_items:
+                        if media_item.type != "video" or media_item.audio_url:
+                            continue
+                        if direct_index >= len(direct_videos):
+                            break
+                        direct_item = direct_videos[direct_index]
+                        media_item.url = direct_item["url"]
+                        media_item.audio_url = direct_item["audio_url"]
+                        direct_index += 1
+            except Exception as exc:
+                logger.warning("Instagram audio metadata enrichment failed: %s", exc)
+
         if not media_items:
             # ── Hydra Fallback Network ──
             # Try third-party scrapers for ALL platforms, not just Instagram.
