@@ -855,9 +855,10 @@ async def download_merge(
     source_url: Optional[str] = Query(None, description="Original post URL used as Referer"),
 ):
     """
-    Download separate video/audio streams, mux them into one MP4 with FFmpeg,
-    and return the temporary output file. Used only when extraction identifies
-    separate streams; progressive single-file downloads keep using the proxy.
+    Mux separate source streams into one MP4 with FFmpeg.
+
+    FFmpeg reads the remote URLs directly, so it can handle supported HLS/DASH
+    manifests and their segments. Only the completed MP4 is staged locally.
     """
     if not video_url.startswith(("http://", "https://")) or not audio_url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="Invalid media URL.")
@@ -874,97 +875,81 @@ async def download_merge(
     if not output_name.lower().endswith(".mp4"):
         output_name = f"{os.path.splitext(output_name)[0]}.mp4"
 
-    # Set the Referer to the original platform where possible.
     referer = "https://www.instagram.com/"
     if source_url:
         parsed_source = urllib.parse.urlparse(source_url)
         if parsed_source.scheme in ("http", "https") and parsed_source.netloc:
             referer = f"{parsed_source.scheme}://{parsed_source.netloc}/"
 
-    headers = {**SPOOF_HEADERS, "Referer": referer}
+    # FFmpeg's HTTP input protocol accepts CRLF-delimited custom headers.
+    request_headers = (
+        f"User-Agent: {SPOOF_HEADERS['User-Agent']}\r\n"
+        "Accept: */*\r\n"
+        f"Accept-Language: {SPOOF_HEADERS['Accept-Language']}\r\n"
+        f"Referer: {referer}\r\n"
+    )
+
     temp_dir = tempfile.mkdtemp(prefix="reelpanda-merge-")
-    video_path = os.path.join(temp_dir, "video.input")
-    audio_path = os.path.join(temp_dir, "audio.input")
     output_path = os.path.join(temp_dir, "merged.mp4")
-    max_input_bytes = int(os.getenv("MAX_MERGE_INPUT_BYTES", str(512 * 1024 * 1024)))
+    max_output_bytes = int(os.getenv("MAX_MERGE_OUTPUT_BYTES", str(512 * 1024 * 1024)))
 
-    async def save_remote_file(client: httpx.AsyncClient, media_url: str, destination: str) -> None:
-        total = 0
-        async with client.stream("GET", media_url, headers=headers) as response:
-            if response.status_code >= 400:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"The source platform returned HTTP {response.status_code} while retrieving a media stream.",
-                )
-            content_length = response.headers.get("content-length")
-            if content_length and content_length.isdigit() and int(content_length) > max_input_bytes:
-                raise HTTPException(status_code=413, detail="The media stream is too large to merge.")
-            with open(destination, "wb") as output_file:
-                async for chunk in response.aiter_bytes(chunk_size=1024 * 1024):
-                    total += len(chunk)
-                    if total > max_input_bytes:
-                        raise HTTPException(status_code=413, detail="The media stream is too large to merge.")
-                    output_file.write(chunk)
-        if total == 0:
-            raise HTTPException(status_code=502, detail="The source platform returned an empty media stream.")
+    base_command = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel", "error",
+        "-y",
+        "-rw_timeout", "120000000",
+        "-headers", request_headers,
+        "-i", video_url,
+        "-headers", request_headers,
+        "-i", audio_url,
+        "-map", "0:v:0",
+        "-map", "1:a:0",
+    ]
 
-    try:
-        timeout = httpx.Timeout(120.0, connect=20.0)
-        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
-            await asyncio.gather(
-                save_remote_file(client, video_url, video_path),
-                save_remote_file(client, audio_url, audio_path),
-            )
-
-        command = [
-            ffmpeg,
-            "-hide_banner",
-            "-loglevel", "error",
-            "-y",
-            "-i", video_path,
-            "-i", audio_path,
-            "-map", "0:v:0",
-            "-map", "1:a:0",
+    def run_ffmpeg_merge() -> subprocess.CompletedProcess:
+        # First attempt a lossless stream copy. If the source audio codec is
+        # not MP4-compatible, retry with AAC while copying the video unchanged.
+        lossless_command = [
+            *base_command,
             "-c", "copy",
             "-movflags", "+faststart",
+            "-fs", str(max_output_bytes),
             output_path,
         ]
+        result = subprocess.run(
+            lossless_command,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        if result.returncode == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) > 0:
+            return result
 
-        def run_ffmpeg_merge() -> subprocess.CompletedProcess:
-            # First attempt a lossless stream copy. If the source audio codec
-            # is not MP4-compatible, retry with AAC audio while copying video.
-            result = subprocess.run(command, capture_output=True, text=True, timeout=300, check=False)
-            if result.returncode == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) > 0:
-                return result
+        try:
+            os.remove(output_path)
+        except FileNotFoundError:
+            pass
 
-            try:
-                os.remove(output_path)
-            except FileNotFoundError:
-                pass
+        compatible_command = [
+            *base_command,
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-movflags", "+faststart",
+            "-fs", str(max_output_bytes),
+            output_path,
+        ]
+        return subprocess.run(
+            compatible_command,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
 
-            fallback_command = [
-                ffmpeg,
-                "-hide_banner",
-                "-loglevel", "error",
-                "-y",
-                "-i", video_path,
-                "-i", audio_path,
-                "-map", "0:v:0",
-                "-map", "1:a:0",
-                "-c:v", "copy",
-                "-c:a", "aac",
-                "-b:a", "192k",
-                "-movflags", "+faststart",
-                output_path,
-            ]
-            return subprocess.run(
-                fallback_command,
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
-            )
-
+    try:
         result = await asyncio.to_thread(run_ffmpeg_merge)
         if result.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             logger.error("FFmpeg merge failed (exit=%s): %s", result.returncode, (result.stderr or "")[-4000:])
@@ -983,10 +968,6 @@ async def download_merge(
     except HTTPException:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
-    except httpx.RequestError as exc:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        logger.warning("Media stream retrieval failed: %s", exc)
-        raise HTTPException(status_code=502, detail="Could not retrieve the separate media streams from the source platform.")
     except subprocess.TimeoutExpired:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise HTTPException(status_code=504, detail="Combining the audio and video streams took too long.")
