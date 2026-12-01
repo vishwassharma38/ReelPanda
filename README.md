@@ -17,7 +17,7 @@ No watermark · No login · No app · Instant downloads.
 
 ## What is DownSnap?
 
-DownSnap is a self-hosted, open-source media downloader with a clean web interface. It extracts and proxies media directly from the source platform — no watermarks are ever added, no files are stored on the server, and no login is required.
+DownSnap is a self-hosted, open-source media downloader with a clean web interface. It extracts and proxies media directly from source platforms. Separate audio/video streams are temporarily staged for FFmpeg merging, then removed after the download response; ReelPanda does not retain a media library.
 
 **Powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp)** — the industry-standard extraction engine with support for **1800+ websites**.
 
@@ -31,7 +31,7 @@ DownSnap is a self-hosted, open-source media downloader with a clean web interfa
 - ✅ **TikTok, Twitter/X, Vimeo, Reddit, Dailymotion, Twitch, Pinterest** and 1800+ more
 - ✅ Always picks the **highest quality** format (720p / 1080p / 4K)
 - ✅ **Hydra fallback** — multiple scraper engines for Instagram when yt-dlp is blocked
-- ✅ **Streaming proxy** — large video files streamed directly to your browser, nothing stored
+- ✅ **Streaming proxy** — progressive files stream directly; separate audio/video tracks are temporarily staged and deleted after merging
 - ✅ HTTP Range support — video player scrubbing works correctly
 - ✅ Clean, user-friendly error messages — no dev jargon exposed to users
 - ✅ Dark / light theme with system preference detection
@@ -64,6 +64,7 @@ downsnap/
 
 - Python **3.11+**
 - `pip`
+- FFmpeg available on your system PATH (required only when a source provides separate audio and video streams)
 - `FFmpeg` available on your system PATH (needed only when a source exposes separate video and audio streams)
 
 ### 1 · Run the backend
@@ -82,6 +83,8 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 The API is now live at **http://localhost:8000**.
+
+On Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH. Render's native Python runtime includes FFmpeg, so no extra system package is required there..
 
 FFmpeg is used to merge separate video and audio tracks into a single MP4. Render's native Python runtime includes FFmpeg; on Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH.
 
