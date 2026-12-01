@@ -204,8 +204,6 @@ class InstagramDirectScraper(BaseScraper):
         product-media shape on every Instagram response.
         """
         import json
-        import yt_dlp
-
         try:
             from yt_dlp.extractor.instagram import _id_to_pk
             media_id = str(_id_to_pk(shortcode))
@@ -218,18 +216,18 @@ class InstagramDirectScraper(BaseScraper):
             return None
 
         lsd_match = re.search(
-            r'<script\\b[^>]*\\bid="__eqmc"[^>]*>(\\{.+?\\})</script>',
+            r'<script\b[^>]*\bid="__eqmc"[^>]*>(\{.+?\})</script>',
             root.text,
             re.DOTALL,
         )
         lsd_token = None
         if lsd_match:
             try:
-                lsd_token = (root.json() if False else json.loads(lsd_match.group(1))).get("l")
+                lsd_token = json.loads(lsd_match.group(1)).get("l")
             except Exception:
                 pass
         if not lsd_token:
-            fallback = re.search(r'\\["LSD",\\[\\],\\{"token":"([^"]+)"', root.text)
+            fallback = re.search(r'\["LSD",\[\],\{"token":"([^"]+)"', root.text)
             lsd_token = fallback.group(1) if fallback else None
         if not lsd_token:
             return None
