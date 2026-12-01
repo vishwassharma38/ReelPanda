@@ -71,6 +71,18 @@ class RunYtDlpTests(unittest.TestCase):
         )
         self.assertIn("http_headers", main.YDL_OPTS_BASE)
 
+    def test_instagram_retries_without_ipv4_when_ipv4_fails(self):
+        FakeYoutubeDL.behaviour.extend([
+            yt_dlp.utils.DownloadError("network unreachable"),
+            {"id": "ig-fallback"},
+        ])
+
+        info = main.run_yt_dlp("https://www.instagram.com/reel/abc123/")
+
+        self.assertEqual(info, {"id": "ig-fallback"})
+        self.assertEqual(FakeYoutubeDL.instances[0].get("source_address"), "0.0.0.0")
+        self.assertNotIn("source_address", FakeYoutubeDL.instances[1])
+
     def test_youtube_keeps_custom_headers_and_configuration(self):
         url = "https://www.youtube.com/watch?v=abc"
         FakeYoutubeDL.behaviour.append({"id": "yt"})
