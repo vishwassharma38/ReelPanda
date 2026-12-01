@@ -1,8 +1,12 @@
 """Focused regression tests for yt-dlp option construction and error handling."""
 
 import copy
+import asyncio
+import json
 import os
 import sys
+import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -253,30 +257,174 @@ class InstagramMediaSelectionTests(unittest.TestCase):
             ("https://cdn.example/combined.mp4", None),
         )
 
+    def test_direct_format_selector_rejects_dash_fragments_and_handles_empty_metadata(self):
+        good = {"url": "https://cdn.example/direct.mp4", "protocol": "https",
+                "vcodec": "avc1", "acodec": "mp4a", "height": 720}
+        fragmented = {"url": "https://cdn.example/segments", "protocol": "https",
+                      "fragments": [{"url": "segment.m4s"}], "vcodec": "avc1",
+                      "acodec": "none", "height": 2160}
+        dash = {"url": "https://cdn.example/dash", "protocol": "http_dash_segments",
+                "vcodec": "avc1", "acodec": "none", "height": 4320}
+        self.assertEqual(main.extract_best_formats([dash, fragmented, good]), (good["url"], None))
+        self.assertEqual(main.extract_best_formats([dash, fragmented]), (None, None))
+        self.assertEqual(main.extract_best_formats([{}, None]), (None, None))
+        self.assertEqual(main.extract_best_formats([]), (None, None))
+
     def test_media_item_includes_audio_url(self):
         entry = {
             "formats": [
-                {
-                    "url": "https://cdn.example/video.mp4",
-                    "vcodec": "avc1",
-                    "acodec": "none",
-                    "height": 1080,
-                },
-                {
-                    "url": "https://cdn.example/audio.m4a",
-                    "vcodec": "none",
-                    "acodec": "mp4a",
-                    "abr": 128,
-                },
+                {"url": "https://cdn.example/video.mp4", "vcodec": "avc1", "acodec": "none", "height": 1080},
+                {"url": "https://cdn.example/audio.m4a", "vcodec": "none", "acodec": "mp4a", "abr": 128},
             ],
             "duration": 12,
         }
-
         item = main._build_media_item_from_entry(entry)
-
         self.assertEqual(item.type, "video")
         self.assertEqual(item.url, "https://cdn.example/video.mp4")
         self.assertEqual(item.audio_url, "https://cdn.example/audio.m4a")
+
+    def test_fetch_info_preserves_original_carousel_positions_when_entries_are_skipped(self):
+        valid = lambda name: {"url": f"https://cdn.example/{name}.mp4", "vcodec": "avc1"}
+        cases = [
+            ([valid("first"), valid("second")], [0, 1]),
+            ([{"id": "unparseable"}, valid("second"), valid("third")], [1, 2]),
+            ([valid("first"), {"id": "unparseable"}, valid("third")], [0, 2]),
+            ([valid("first"), {}, valid("third"), None, valid("fifth")], [0, 2, 4]),
+        ]
+        for entries, expected_indices in cases:
+            with self.subTest(expected_indices=expected_indices):
+                with mock.patch.object(main, "run_yt_dlp", return_value={"entries": entries, "title": "Carousel"}):
+                    response = asyncio.run(main.fetch_info(main.FetchRequest(url="https://www.instagram.com/p/abc123/")))
+                self.assertEqual([item.original_index for item in response.media], expected_indices)
+
+
+class InstagramDownloadPipelineTests(unittest.TestCase):
+    valid_probe = json.dumps({"streams": [{"codec_type": "video"}, {"codec_type": "audio"}]})
+
+    def run_download(self, outputs, probes=None, media_index=0):
+        root = tempfile.mkdtemp(prefix="reelpanda-test-")
+        actions = list(outputs)
+        opts_seen = []
+
+        class DownloadYDL:
+            def __init__(self, opts):
+                self.opts = copy.deepcopy(opts)
+                opts_seen.append(self.opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def extract_info(self, url, download=False):
+                action = actions.pop(0)
+                target = os.path.join(os.path.dirname(self.opts["outtmpl"]), "result.mp4")
+                if action == "missing":
+                    return {"filepath": target}
+                with open(target, "wb") as output:
+                    output.write(b"media" if action != "empty" else b"")
+                # Return metadata for the selected entry, like yt-dlp does.
+                return {"filepath": target, "requested_downloads": [{"format_id": "v+bestaudio"}]}
+
+        probe_actions = list(probes or [self.valid_probe] * len(outputs))
+        def fake_probe(*args, **kwargs):
+            action = probe_actions.pop(0)
+            if isinstance(action, Exception):
+                raise action
+            return mock.Mock(returncode=0, stdout=action, stderr="")
+
+        patches = [
+            mock.patch.object(main.tempfile, "mkdtemp", return_value=root),
+            mock.patch.object(main.shutil, "which", return_value="ffprobe"),
+            mock.patch.object(main.yt_dlp, "YoutubeDL", DownloadYDL),
+            mock.patch.object(main.subprocess, "run", side_effect=fake_probe),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return root, opts_seen, asyncio.run(main.download_instagram(
+            "https://www.instagram.com/reel/abc123/", "sample.mp4", media_index
+        ))
+
+    def test_valid_output_is_returned_and_response_completion_cleans_temp_tree(self):
+        root, opts, response = self.run_download(["valid"])
+        self.assertTrue(os.path.isfile(response.path))
+        self.assertEqual(opts[0]["format"], "bv+ba/b")
+        self.assertEqual(opts[0]["merge_output_format"], "mp4")
+        self.assertEqual(opts[0]["playlist_items"], "1")
+        self.assertEqual(opts[0].get("impersonate"), main.YDL_OPTS_BASE.get("impersonate"))
+        self.assertEqual(opts[0].get("source_address"), "0.0.0.0")
+        self.assertTrue(os.path.exists(root))
+        asyncio.run(response.background())
+        self.assertFalse(os.path.exists(root))
+
+    def test_only_both_streams_are_accepted(self):
+        invalid_probes = [
+            json.dumps({"streams": [{"codec_type": "video"}]}),
+            json.dumps({"streams": [{"codec_type": "audio"}]}),
+            "not json",
+            subprocess.TimeoutExpired("ffprobe", 30),
+            mock.Mock(returncode=1, stdout="", stderr="probe failed"),
+        ]
+        for probe in invalid_probes:
+            with self.subTest(probe=probe):
+                root = tempfile.mkdtemp(prefix="reelpanda-test-")
+                with mock.patch.object(main.tempfile, "mkdtemp", return_value=root), \
+                     mock.patch.object(main.shutil, "which", return_value="ffprobe"), \
+                     mock.patch.object(main.yt_dlp, "YoutubeDL", self._ydl_for("valid")), \
+                     mock.patch.object(main.subprocess, "run", side_effect=[
+                         probe if isinstance(probe, Exception) else probe
+                         if hasattr(probe, "returncode") else mock.Mock(returncode=0, stdout=probe, stderr=""),
+                         probe if isinstance(probe, Exception) else probe
+                         if hasattr(probe, "returncode") else mock.Mock(returncode=0, stdout=probe, stderr=""),
+                     ]):
+                    with self.assertRaises(main.HTTPException) as raised:
+                        asyncio.run(main.download_instagram("https://www.instagram.com/p/abc123/", None, 0))
+                self.assertEqual(raised.exception.status_code, 422)
+                self.assertFalse(os.path.exists(root))
+
+    def test_frontend_download_url_uses_preserved_original_index(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "frontend", "app.js"), encoding="utf-8") as source:
+            app_js = source.read()
+        self.assertIn("buildInstagramDownloadUrl(sourceUrl, fileName, item.original_index ?? index)", app_js)
+
+    @staticmethod
+    def _ydl_for(action):
+        class YDL:
+            def __init__(self, opts): self.opts = opts
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def extract_info(self, *_args, **_kwargs):
+                path = os.path.join(os.path.dirname(self.opts["outtmpl"]), "result.mp4")
+                if action != "missing":
+                    with open(path, "wb") as f: f.write(b"" if action == "empty" else b"media")
+                return {"filepath": path}
+        return YDL
+
+    def test_retry_rejects_first_file_and_accepts_verified_second_attempt(self):
+        root, opts, response = self.run_download(
+            ["valid", "valid"],
+            [json.dumps({"streams": [{"codec_type": "video"}]}), self.valid_probe],
+            media_index=2,
+        )
+        self.assertEqual(len(opts), 2)
+        self.assertTrue(all(o["format"] == "bv+ba/b" for o in opts))
+        self.assertTrue(all(o["playlist_items"] == "3" for o in opts))
+        self.assertNotIn("source_address", opts[1])
+        self.assertTrue(response.path.startswith(os.path.join(root, "default-route")))
+        asyncio.run(response.background())
+        self.assertFalse(os.path.exists(root))
+
+    def test_missing_and_empty_outputs_fail_and_cleanup(self):
+        for output in ("missing", "empty"):
+            root = tempfile.mkdtemp(prefix="reelpanda-test-")
+            with mock.patch.object(main.tempfile, "mkdtemp", return_value=root), \
+                 mock.patch.object(main.shutil, "which", return_value="ffprobe"), \
+                 mock.patch.object(main.yt_dlp, "YoutubeDL", self._ydl_for(output)):
+                with self.assertRaises(main.HTTPException):
+                    asyncio.run(main.download_instagram("https://www.instagram.com/reel/abc123/", None, 0))
+            self.assertFalse(os.path.exists(root))
 
 
 class InstagramDashScraperTests(unittest.TestCase):

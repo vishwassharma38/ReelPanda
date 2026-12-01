@@ -5,6 +5,7 @@ DownSnap Backend - FastAPI + yt-dlp media downloader proxy
 import asyncio
 import datetime
 import logging
+import json
 import os
 import re
 import mimetypes
@@ -367,7 +368,18 @@ def extract_best_formats(formats: list[dict]) -> tuple[Optional[str], Optional[s
     if not formats:
         return None, None
 
-    usable = [fmt for fmt in formats if fmt.get("url")]
+    usable = [fmt for fmt in formats if isinstance(fmt, dict) and fmt.get("url")]
+    if not usable:
+        return None, None
+
+    # DASH segment manifests are not directly usable media URLs. Keep normal
+    # progressive HTTP formats, while excluding both yt-dlp's explicit DASH
+    # protocol and fragment-based representations.
+    usable = [
+        fmt for fmt in usable
+        if str(fmt.get("protocol") or "").lower() != "http_dash_segments"
+        and not fmt.get("fragments")
+    ]
     if not usable:
         return None, None
 
@@ -444,12 +456,6 @@ def extract_best_formats(formats: list[dict]) -> tuple[Optional[str], Optional[s
     return best["url"], None
 
 
-def extract_best_format(formats: list[dict]) -> Optional[str]:
-    """Backward-compatible helper returning the primary selected media URL."""
-    media_url, _audio_url = extract_best_formats(formats)
-    return media_url
-
-
 def _flatten_entries(info: dict) -> list[dict]:
     """
     Recursively collect all leaf entries from a yt-dlp info dict.
@@ -492,6 +498,7 @@ class MediaItem(BaseModel):
     width: Optional[int] = None
     height: Optional[int] = None
     duration: Optional[float] = None
+    original_index: Optional[int] = None
     # Present when the extractor exposes separate video-only and audio-only streams.
     audio_url: Optional[str] = None
 
@@ -587,6 +594,31 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
         duration=entry.get("duration"),
         audio_url=media_audio_url,
     )
+
+
+def _flatten_indexed_entries(info: dict) -> list[tuple[int, dict]]:
+    """Flatten playlist leaves while retaining their original playlist position."""
+    indexed: list[tuple[int, dict]] = []
+    next_index = 0
+
+    def visit(node: dict) -> None:
+        nonlocal next_index
+        if "entries" in node:
+            for child in node.get("entries") or []:
+                if isinstance(child, dict) and "entries" in child:
+                    visit(child)
+                else:
+                    index = next_index
+                    next_index += 1
+                    if isinstance(child, dict):
+                        indexed.append((index, child))
+            return
+        index = next_index
+        next_index += 1
+        indexed.append((index, node))
+
+    visit(info)
+    return indexed
 
 
 def run_yt_dlp(url: str) -> dict:
@@ -812,12 +844,13 @@ async def fetch_info(payload: FetchRequest):
         media_items: list[MediaItem] = []
 
         if info:
-            leaves = _flatten_entries(info)
+            leaves = _flatten_indexed_entries(info)
             last_exc: Optional[Exception] = None
 
-            for leaf in leaves:
+            for original_index, leaf in leaves:
                 try:
                     item = _build_media_item_from_entry(leaf)
+                    item.original_index = original_index
                     media_items.append(item)
                 except Exception as exc:
                     last_exc = exc
@@ -897,7 +930,7 @@ async def download_instagram(
     Download an Instagram video post, Reel, or IGTV item through yt-dlp instead
     of proxying the initial metadata URL. yt-dlp selects available video/audio
     tracks and invokes FFmpeg when required. FFprobe verifies that the result
-    contains audio before the file is returned. media_index selects a carousel
+    contains both video and audio before the file is returned. media_index selects a carousel
     item using yt-dlp's one-based playlist_items option.
     """
     try:
@@ -948,15 +981,16 @@ async def download_instagram(
         # postprocessed filepath before any intermediate stream files.
         return list(dict.fromkeys(candidates))
 
-    def probe_audio(path: str, ffprobe: str) -> tuple[bool, str]:
+    def probe_media(path: str, ffprobe: str) -> tuple[bool, str]:
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            return False, "Downloaded media is missing or empty"
         try:
             probe = subprocess.run(
                 [
                     ffprobe,
                     "-v", "error",
-                    "-select_streams", "a:0",
                     "-show_entries", "stream=codec_type",
-                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    "-of", "json",
                     path,
                 ],
                 capture_output=True,
@@ -966,7 +1000,19 @@ async def download_instagram(
             )
             if probe.returncode != 0:
                 return False, (probe.stderr or "FFprobe could not inspect the downloaded media")[-1000:]
-            return "audio" in (probe.stdout or "").lower(), ""
+            try:
+                result = json.loads(probe.stdout or "")
+                streams = result.get("streams") if isinstance(result, dict) else None
+                if not isinstance(streams, list):
+                    return False, "FFprobe returned malformed stream data"
+                stream_types = {
+                    stream.get("codec_type") for stream in streams if isinstance(stream, dict)
+                }
+                if {"video", "audio"}.issubset(stream_types):
+                    return True, ""
+                return False, "Downloaded media must contain both video and audio streams"
+            except (TypeError, ValueError):
+                return False, "FFprobe returned malformed stream data"
         except subprocess.TimeoutExpired:
             return False, "FFprobe timed out while checking the downloaded media"
 
@@ -1048,15 +1094,15 @@ async def download_instagram(
 
             last_probe_error = ""
             for video_path in candidates:
-                has_audio, probe_error = probe_audio(video_path, ffprobe)
-                if has_audio:
+                is_complete_media, probe_error = probe_media(video_path, ffprobe)
+                if is_complete_media:
                     return video_path, ""
                 if probe_error:
                     last_probe_error = probe_error
 
             if last_probe_error:
                 return None, last_probe_error
-            return None, "yt-dlp produced video files, but none contained an audio stream"
+            return None, "yt-dlp produced media files, but none contained both video and audio streams"
         except yt_dlp.utils.DownloadError as exc:
             return None, str(exc)[-1500:]
         except subprocess.TimeoutExpired:
@@ -1080,13 +1126,13 @@ async def download_instagram(
                 break
             last_reason = reason
             logger.warning(
-                "[instagram-download] Attempt using %s did not produce verified audio: %s",
+                "[instagram-download] Attempt using %s did not produce verified audio/video: %s",
                 source_address or "default route",
                 reason,
             )
 
         if not verified_path:
-            logger.warning("[instagram-download] No audio-bearing file found for %s (media_index=%d)", normalized_url, media_index)
+            logger.warning("[instagram-download] No audio/video file found for %s (media_index=%d)", normalized_url, media_index)
             raise HTTPException(
                 status_code=422,
                 detail="Instagram did not provide an audio track for this video. The available source may be silent or Instagram may be restricting audio metadata for this request. Try again later.",

@@ -427,7 +427,7 @@ function buildMediaCard(item, index) {
   const activeInput = getActiveInput();
   const sourceUrl = activeInput ? activeInput.value.trim() : "";
   dlBtn.href = isVideo && isInstagramVideoSource(sourceUrl)
-    ? buildInstagramDownloadUrl(sourceUrl, fileName, index)
+    ? buildInstagramDownloadUrl(sourceUrl, fileName, item.original_index ?? index)
     : isVideo && item.audio_url
       ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
       : buildProxyUrl(item.url, fileName);

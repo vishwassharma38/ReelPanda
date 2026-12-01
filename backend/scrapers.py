@@ -76,18 +76,6 @@ class InstagramDirectScraper(BaseScraper):
             print(f"[{self.name}] Could not parse Instagram DASH manifest: {exc}")
             return []
 
-    @staticmethod
-    def _best_format(formats: list[dict], key: str) -> Optional[dict]:
-        def score(fmt: dict) -> tuple[float, float, float]:
-            def number(field: str) -> float:
-                try:
-                    return float(fmt.get(field) or 0)
-                except (TypeError, ValueError):
-                    return 0.0
-            return (number("height"), number("tbr"), number("filesize") or number("filesize_approx"))
-        matching = [fmt for fmt in formats if fmt.get("url") and fmt.get(key)]
-        return max(matching, key=score) if matching else None
-
     def _product_media_to_item(self, product_media: dict, shortcode: str) -> Optional[dict]:
         """Convert Polaris media to safe direct URLs, preserving normal preview URLs."""
         versions = product_media.get("video_versions") or []
@@ -1035,17 +1023,6 @@ REDDIT_SCRAPERS = [
 GENERIC_SCRAPERS = [
     _cobalt,
 ]
-
-
-async def instagram_direct_fetch(url: str) -> Optional[list[dict]]:
-    """Try the direct Instagram extractor independently for media enrichment."""
-    if not _instagram_direct.is_available():
-        return None
-    try:
-        return await _instagram_direct.fetch(url)
-    except Exception as exc:
-        print(f"[Hydra] Instagram metadata enrichment failed: {exc}")
-        return None
 
 
 async def hydra_fetch(url: str, platform: str = "generic") -> Optional[list[dict]]:
