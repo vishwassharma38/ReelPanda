@@ -65,7 +65,6 @@ downsnap/
 - Python **3.11+**
 - `pip`
 - FFmpeg available on your system PATH (required only when a source provides separate audio and video streams)
-- `FFmpeg` available on your system PATH (needed only when a source exposes separate video and audio streams)
 
 ### 1 · Run the backend
 
@@ -84,14 +83,13 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 The API is now live at **http://localhost:8000**.
 
-On Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH. Render's native Python runtime includes FFmpeg, so no extra system package is required there..
-
-FFmpeg is used to merge separate video and audio tracks into a single MP4. Render's native Python runtime includes FFmpeg; on Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH.
+FFmpeg merges separate video and audio tracks into a single MP4. On Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH. Render's native Python runtime includes FFmpeg, so no extra system package is required there.
 
 | Endpoint | Method | Description |
 |---|---|---|
 | `/api/fetch-info` | `POST` | Extract media metadata from a URL |
-| `/api/download-proxy` | `GET` | Stream a media file to the client |
+| `/api/download-proxy` | `GET` | Stream a progressive media file to the client |
+| `/api/download-merge` | `GET` | Merge separate video/audio streams into an MP4 download |
 | `/health` | `GET` | Health check |
 | `/docs` | `GET` | Interactive Swagger UI |
 
