@@ -424,9 +424,13 @@ function buildMediaCard(item, index) {
   const ext = isVideo ? ".mp4" : ".jpg";
   const fileName = `downsnap_${item.type}_${index + 1}${ext}`;
   dlBtn.id = `dl-btn-${index}`;
-  dlBtn.href = isVideo && item.audio_url
-    ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
-    : buildProxyUrl(item.url, fileName);
+  const activeInput = getActiveInput();
+  const sourceUrl = activeInput ? activeInput.value.trim() : "";
+  dlBtn.href = isVideo && isInstagramReelSource(sourceUrl)
+    ? buildInstagramDownloadUrl(sourceUrl, fileName)
+    : isVideo && item.audio_url
+      ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
+      : buildProxyUrl(item.url, fileName);
   dlBtn.download = fileName;
   dlBtn.rel = "noopener noreferrer";
   dlBtn.className = `dl-btn${isVideo ? "" : " photo-btn"}`;
@@ -466,6 +470,24 @@ function buildProxyUrl(mediaUrl, filename) {
   const sourceUrl = input ? input.value.trim() : "";
   if (sourceUrl) params.set("source_url", sourceUrl);
   return `${API_BASE}/api/download-proxy?${params.toString()}`;
+}
+
+function isInstagramReelSource(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const isInstagramHost = ["instagram.com", "www.instagram.com"].includes(
+      parsed.hostname.toLowerCase(),
+    );
+    return isInstagramHost && /^\/reels?\/[A-Za-z0-9_-]+\/?$/i.test(parsed.pathname);
+  } catch (_) {
+    return false;
+  }
+}
+
+function buildInstagramDownloadUrl(sourceUrl, filename) {
+  const params = new URLSearchParams({ source_url: sourceUrl });
+  if (filename) params.set("filename", filename);
+  return `${API_BASE}/api/download-instagram?${params.toString()}`;
 }
 
 function buildAudioMergeUrl(videoUrl, audioUrl, filename) {
