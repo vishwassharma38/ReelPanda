@@ -426,8 +426,8 @@ function buildMediaCard(item, index) {
   dlBtn.id = `dl-btn-${index}`;
   const activeInput = getActiveInput();
   const sourceUrl = activeInput ? activeInput.value.trim() : "";
-  dlBtn.href = isVideo && isInstagramReelSource(sourceUrl)
-    ? buildInstagramDownloadUrl(sourceUrl, fileName)
+  dlBtn.href = isVideo && isInstagramVideoSource(sourceUrl)
+    ? buildInstagramDownloadUrl(sourceUrl, fileName, index)
     : isVideo && item.audio_url
       ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
       : buildProxyUrl(item.url, fileName);
@@ -472,20 +472,28 @@ function buildProxyUrl(mediaUrl, filename) {
   return `${API_BASE}/api/download-proxy?${params.toString()}`;
 }
 
-function isInstagramReelSource(rawUrl) {
+function isInstagramVideoSource(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
     const isInstagramHost = ["instagram.com", "www.instagram.com"].includes(
       parsed.hostname.toLowerCase(),
     );
-    return isInstagramHost && /^\/reels?\/[A-Za-z0-9_-]+\/?$/i.test(parsed.pathname);
+    // Instagram videos can be shared as /p/ posts, /reel(s)/ links, or
+    // legacy /tv/ IGTV URLs. Only individual content permalinks are accepted.
+    return (
+      isInstagramHost &&
+      /^\/(?:reels?|p|tv)\/[A-Za-z0-9_-]+\/?$/i.test(parsed.pathname)
+    );
   } catch (_) {
     return false;
   }
 }
 
-function buildInstagramDownloadUrl(sourceUrl, filename) {
-  const params = new URLSearchParams({ source_url: sourceUrl });
+function buildInstagramDownloadUrl(sourceUrl, filename, mediaIndex = 0) {
+  const params = new URLSearchParams({
+    source_url: sourceUrl,
+    media_index: String(mediaIndex),
+  });
   if (filename) params.set("filename", filename);
   return `${API_BASE}/api/download-instagram?${params.toString()}`;
 }
