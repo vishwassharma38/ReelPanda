@@ -64,6 +64,7 @@ downsnap/
 
 - Python **3.11+**
 - `pip`
+- `FFmpeg` available on your system PATH (needed only when a source exposes separate video and audio streams)
 
 ### 1 · Run the backend
 
@@ -80,7 +81,9 @@ pip install -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-The API is now live at **http://localhost:8000**
+The API is now live at **http://localhost:8000**.
+
+FFmpeg is used to merge separate video and audio tracks into a single MP4. Render's native Python runtime includes FFmpeg; on Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH.
 
 | Endpoint | Method | Description |
 |---|---|---|
@@ -170,7 +173,8 @@ Extracts all downloadable media from a public URL.
       "title": null,
       "width": 1080,
       "height": 1920,
-      "duration": 15.2
+      "duration": 15.2,
+      "audio_url": "https://cdn.instagram.com/…"
     },
     {
       "type": "image",
@@ -211,6 +215,19 @@ Proxies a remote media file directly to the browser as a download.
 | `source_url` | `string` | ❌ | Original page URL (used to set `Referer` header) |
 
 Supports HTTP **Range** requests — video scrubbing works natively in the browser.
+
+### `GET /api/download-merge`
+
+Used when extraction finds separate video-only and audio-only streams. ReelPanda downloads both streams to temporary files, muxes them into one MP4 with FFmpeg, returns the completed file, and deletes the temporary files after the response. Progressive files that already contain audio continue to use `/api/download-proxy`.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `video_url` | `string` | ✅ | Direct video-only stream URL |
+| `audio_url` | `string` | ✅ | Direct audio-only stream URL |
+| `filename` | `string` | ❌ | MP4 download filename |
+| `source_url` | `string` | ❌ | Original post URL, used as the request Referer |
+
+The merge endpoint limits each source stream to 512 MiB by default. This can be adjusted with `MAX_MERGE_INPUT_BYTES`.
 
 ---
 
