@@ -248,8 +248,12 @@ class InstagramDirectScraper(BaseScraper):
                 params={"content_type": "MEDIA", "target_id": media_id},
                 headers=api_headers,
             )
+            try:
+                access_status = access.json().get("status")
+            except Exception:
+                access_status = None
             csrf_token = session.cookies.get("csrftoken")
-            if access.status_code != 200 or not csrf_token:
+            if access.status_code != 200 or access_status != "ok" or not csrf_token:
                 return None
 
             api_headers.update({
