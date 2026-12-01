@@ -251,7 +251,7 @@ function validatePlatformUrl(rawUrl) {
       msg: "This doesn't look like an Instagram post. The URL should contain /p/ — e.g. instagram.com/p/XXXXXXX/",
     },
     "opt-ig-reel": {
-      re: /instagram\.com\/reel\//i,
+      re: /instagram\.com\/reels?\//i,
       msg: "This doesn't look like an Instagram Reel. The URL should contain /reel/ — e.g. instagram.com/reel/XXXXXXX/",
     },
     "opt-fb-reel": {
@@ -424,7 +424,9 @@ function buildMediaCard(item, index) {
   const ext = isVideo ? ".mp4" : ".jpg";
   const fileName = `downsnap_${item.type}_${index + 1}${ext}`;
   dlBtn.id = `dl-btn-${index}`;
-  dlBtn.href = buildProxyUrl(item.url, fileName);
+  dlBtn.href = isVideo && item.audio_url
+    ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
+    : buildProxyUrl(item.url, fileName);
   dlBtn.download = fileName;
   dlBtn.rel = "noopener noreferrer";
   dlBtn.className = `dl-btn${isVideo ? "" : " photo-btn"}`;
@@ -464,6 +466,18 @@ function buildProxyUrl(mediaUrl, filename) {
   const sourceUrl = input ? input.value.trim() : "";
   if (sourceUrl) params.set("source_url", sourceUrl);
   return `${API_BASE}/api/download-proxy?${params.toString()}`;
+}
+
+function buildAudioMergeUrl(videoUrl, audioUrl, filename) {
+  const params = new URLSearchParams({
+    video_url: videoUrl,
+    audio_url: audioUrl,
+    filename,
+  });
+  const input = getActiveInput();
+  const sourceUrl = input ? input.value.trim() : "";
+  if (sourceUrl) params.set("source_url", sourceUrl);
+  return `${API_BASE}/api/download-merge?${params.toString()}`;
 }
 
 // ═══════════════════════════════════════════════════════
