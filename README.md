@@ -219,7 +219,7 @@ Supports HTTP **Range** requests — video scrubbing works natively in the brows
 
 ### `GET /api/download-merge`
 
-Used when extraction finds separate video-only and audio-only streams. ReelPanda downloads both streams to temporary files, muxes them into one MP4 with FFmpeg, returns the completed file, and deletes the temporary files after the response. Progressive files that already contain audio continue to use `/api/download-proxy`.
+Used when extraction finds separate video-only and audio-only streams. FFmpeg reads both remote streams, muxes them into one MP4, and stages only the completed output temporarily. ReelPanda deletes that output after the response. Progressive files that already contain audio continue to use `/api/download-proxy`.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -228,7 +228,7 @@ Used when extraction finds separate video-only and audio-only streams. ReelPanda
 | `filename` | `string` | ❌ | MP4 download filename |
 | `source_url` | `string` | ❌ | Original post URL, used as the request Referer |
 
-The merge endpoint limits each source stream to 512 MiB by default. This can be adjusted with `MAX_MERGE_INPUT_BYTES`.
+The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be adjusted with `MAX_MERGE_OUTPUT_BYTES`.
 
 ---
 
