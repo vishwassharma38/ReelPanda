@@ -600,7 +600,10 @@ def run_yt_dlp(url: str) -> dict:
         # requests to IPv4 can make Instagram expose the separate DASH audio
         # format that is missing on some IPv6 paths.
         opts.pop("http_headers", None)
-        opts.pop("impersonate", None)
+        # Keep yt-dlp's browser impersonation enabled. Its current logged-out
+        # Instagram extractor only runs the Polaris GraphQL request when
+        # impersonation is available; removing this option disables the
+        # DASH-manifest path that can expose separate audio.
         opts["extractor_args"].pop("instagram", None)
         opts["source_address"] = "0.0.0.0"
     else:
@@ -961,7 +964,7 @@ async def download_instagram(
 
         requested = info.get("requested_downloads") or []
         return {
-            "yt_dlp_version": getattr(yt_dlp.version, "__version__", "unknown"),
+            "yt_dlp_version": getattr(yt_dlp, "__version__", "unknown"),
             "formats": [summarize(fmt) for fmt in (info.get("formats") or [])[:30]],
             "selected": [
                 summarize(item)
@@ -977,7 +980,8 @@ async def download_instagram(
             key: dict(value) for key, value in YDL_OPTS_BASE.get("extractor_args", {}).items()
         }
         opts.pop("http_headers", None)
-        opts.pop("impersonate", None)
+        # Do not remove impersonate here: the Instagram extractor's
+        # logged-out Polaris GraphQL path is gated on this capability.
         opts.pop("skip_download", None)
         opts.pop("cookiefile", None)
         opts.update({
