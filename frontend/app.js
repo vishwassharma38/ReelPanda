@@ -426,10 +426,10 @@ function buildMediaCard(item, index) {
   dlBtn.id = `dl-btn-${index}`;
   const activeInput = getActiveInput();
   const sourceUrl = activeInput ? activeInput.value.trim() : "";
-  dlBtn.href = isVideo && item.audio_url
-    ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
-    : isVideo && isInstagramReelSource(sourceUrl)
-      ? buildInstagramDownloadUrl(sourceUrl, fileName)
+  dlBtn.href = isVideo && isInstagramReelSource(sourceUrl)
+    ? buildInstagramDownloadUrl(sourceUrl, fileName)
+    : isVideo && item.audio_url
+      ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
       : buildProxyUrl(item.url, fileName);
   dlBtn.download = fileName;
   dlBtn.rel = "noopener noreferrer";
