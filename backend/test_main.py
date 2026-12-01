@@ -53,6 +53,7 @@ class RunYtDlpTests(unittest.TestCase):
         opts = FakeYoutubeDL.instances[0]
         self.assertNotIn("http_headers", opts)
         self.assertNotIn("impersonate", opts)
+        self.assertEqual(opts.get("source_address"), "0.0.0.0")
         self.assertNotIn("instagram", opts["extractor_args"])
         # Other platforms' extractor args must survive untouched.
         self.assertEqual(
