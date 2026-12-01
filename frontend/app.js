@@ -1,5 +1,5 @@
 /**
- * DownSnap – Frontend Application Logic
+ * ReelPanda – Frontend Application Logic
  * Multi-page architecture: index, downloader, facebook, instagram, youtube, pinterest, tiktok
  */
 
@@ -482,11 +482,11 @@ async function handleFetch() {
 
   } catch (err) {
     if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      showError('🔌 Cannot connect to DownSnap server. Make sure the backend is running on port 8000.');
+      showError('🔌 Cannot connect to ReelPanda server. Make sure the backend is running on port 8000.');
     } else {
       showError(`Unexpected error: ${err.message}`);
     }
-    console.error('[DownSnap] Fetch error:', err);
+    console.error('[ReelPanda] Fetch error:', err);
   } finally {
     setLoading(false);
   }
@@ -497,54 +497,54 @@ async function handleFetch() {
 // ═══════════════════════════════════════════════════════
 const FAQ_ALL = [
   // Universal / global
-  { tags: ['any','home'], q: 'How do I download any video from any website for free?', a: 'Copy the video URL from any website, paste it into DownSnap\'s input box, and click "Download Free". DownSnap supports 1800+ sites including YouTube, Instagram, TikTok, Facebook, Pinterest, Twitter/X, Reddit, Vimeo, and more. Your video will be ready in HD within seconds.' },
-  { tags: ['any','home'], q: 'What websites does DownSnap support?', a: 'DownSnap is powered by yt-dlp and supports over 1,800 websites including YouTube, YouTube Shorts, Instagram, Facebook, TikTok, Pinterest, Twitter/X, Reddit, Vimeo, Dailymotion, Twitch, LinkedIn, SoundCloud, Kuaishou, Bilibili, Rumble and many more. Paste any public video URL and DownSnap will attempt to download it.' },
-  { tags: ['any','home'], q: 'Is DownSnap free to use?', a: 'Yes. DownSnap is 100% free — no hidden costs, no subscriptions, no sign-up required, and no limits on how many videos you can download.' },
-  { tags: ['any','home'], q: 'Does DownSnap add watermarks to downloaded videos?', a: 'No. DownSnap never adds watermarks. It streams the original source file directly from the platform\'s servers — no re-encoding, no compression, no overlays.' },
-  { tags: ['any','home'], q: 'What video quality does DownSnap download?', a: 'DownSnap always selects the highest available quality — typically 720p or 1080p HD. For YouTube, 4K is available where the source provides it. No compression applied.' },
-  { tags: ['any','home'], q: 'Is it safe to use DownSnap?', a: 'Yes. DownSnap never asks for your social media login credentials. It only fetches publicly accessible URLs. No files are stored on our servers — downloads are streamed directly to your device.' },
-  { tags: ['any','home'], q: 'Does DownSnap work on iPhone and Android?', a: 'Yes. DownSnap is fully mobile-responsive. On iPhone/iOS, downloaded files are saved to your Files app or Photos library. On Android, they are saved to your Downloads folder. No app installation required.' },
-  { tags: ['any','home'], q: 'Can I download TikTok videos without a watermark?', a: 'Yes. When downloading TikTok videos through DownSnap, the source video is fetched directly, which in many cases does not carry the TikTok watermark. Results depend on the TikTok API response at the time of download.' },
-  { tags: ['any','home'], q: 'Can I download Reddit videos with audio?', a: 'Yes. DownSnap downloads Reddit videos with their audio track included, merged into a single MP4 file. This is a common issue with other tools that download video and audio separately.' },
-  { tags: ['any','home'], q: 'Does DownSnap work without a browser extension?', a: 'Yes. DownSnap is a web-based tool that works entirely in your browser — no Chrome extension, Firefox add-on, or software installation needed. Just paste the URL and download.' },
-  { tags: ['any','home'], q: 'Can I convert a video to MP3 with DownSnap?', a: 'DownSnap downloads the original video file (MP4). To extract audio, download the video then use a free converter like FFmpeg or an online MP3 converter. Some platforms like SoundCloud return audio files directly.' },
-  { tags: ['any','home'], q: 'Can I download Kuaishou (快手) videos?', a: 'Yes. DownSnap supports Kuaishou video downloads. Copy the Kuaishou video link from the app or website, paste it into DownSnap, and click "Download Free". Your video will be ready in HD within seconds.' },
+  { tags: ['any','home'], q: 'How do I download any video from any website for free?', a: 'Copy the video URL from any website, paste it into ReelPanda\'s input box, and click "Download Free". ReelPanda supports 1800+ sites including YouTube, Instagram, TikTok, Facebook, Pinterest, Twitter/X, Reddit, Vimeo, and more. Your video will be ready in HD within seconds.' },
+  { tags: ['any','home'], q: 'What websites does ReelPanda support?', a: 'ReelPanda is powered by yt-dlp and supports over 1,800 websites including YouTube, YouTube Shorts, Instagram, Facebook, TikTok, Pinterest, Twitter/X, Reddit, Vimeo, Dailymotion, Twitch, LinkedIn, SoundCloud, Kuaishou, Bilibili, Rumble and many more. Paste any public video URL and ReelPanda will attempt to download it.' },
+  { tags: ['any','home'], q: 'Is ReelPanda free to use?', a: 'Yes. ReelPanda is 100% free — no hidden costs, no subscriptions, no sign-up required, and no limits on how many videos you can download.' },
+  { tags: ['any','home'], q: 'Does ReelPanda add watermarks to downloaded videos?', a: 'No. ReelPanda never adds watermarks. It streams the original source file directly from the platform\'s servers — no re-encoding, no compression, no overlays.' },
+  { tags: ['any','home'], q: 'What video quality does ReelPanda download?', a: 'ReelPanda always selects the highest available quality — typically 720p or 1080p HD. For YouTube, 4K is available where the source provides it. No compression applied.' },
+  { tags: ['any','home'], q: 'Is it safe to use ReelPanda?', a: 'Yes. ReelPanda never asks for your social media login credentials. It only fetches publicly accessible URLs. No files are stored on our servers — downloads are streamed directly to your device.' },
+  { tags: ['any','home'], q: 'Does ReelPanda work on iPhone and Android?', a: 'Yes. ReelPanda is fully mobile-responsive. On iPhone/iOS, downloaded files are saved to your Files app or Photos library. On Android, they are saved to your Downloads folder. No app installation required.' },
+  { tags: ['any','home'], q: 'Can I download TikTok videos without a watermark?', a: 'Yes. When downloading TikTok videos through ReelPanda, the source video is fetched directly, which in many cases does not carry the TikTok watermark. Results depend on the TikTok API response at the time of download.' },
+  { tags: ['any','home'], q: 'Can I download Reddit videos with audio?', a: 'Yes. ReelPanda downloads Reddit videos with their audio track included, merged into a single MP4 file. This is a common issue with other tools that download video and audio separately.' },
+  { tags: ['any','home'], q: 'Does ReelPanda work without a browser extension?', a: 'Yes. ReelPanda is a web-based tool that works entirely in your browser — no Chrome extension, Firefox add-on, or software installation needed. Just paste the URL and download.' },
+  { tags: ['any','home'], q: 'Can I convert a video to MP3 with ReelPanda?', a: 'ReelPanda downloads the original video file (MP4). To extract audio, download the video then use a free converter like FFmpeg or an online MP3 converter. Some platforms like SoundCloud return audio files directly.' },
+  { tags: ['any','home'], q: 'Can I download Kuaishou (快手) videos?', a: 'Yes. ReelPanda supports Kuaishou video downloads. Copy the Kuaishou video link from the app or website, paste it into ReelPanda, and click "Download Free". Your video will be ready in HD within seconds.' },
 
   // Facebook-specific
-  { tags: ['facebook'], q: 'How do I download a Facebook video for free?', a: 'Go to the Facebook post, click the three-dot menu and choose "Copy link", or copy the URL from your browser. Paste it into DownSnap and click "Download Free". Your video will be ready in HD within seconds — no login or app required.' },
-  { tags: ['facebook'], q: 'Can I download Facebook Reels without a watermark?', a: 'Yes. DownSnap downloads the original source file directly from Facebook\'s servers — no watermarks are added and no re-encoding is done. What you download is exactly what Facebook serves, in full HD.' },
-  { tags: ['facebook'], q: 'How do I save a Facebook Story before it disappears?', a: 'Open the Facebook Story in your browser, copy the URL from the address bar, and paste it into DownSnap. Click "Download Free" and save the story video or photo to your device in HD instantly.' },
-  { tags: ['facebook'], q: 'Does DownSnap work with fb.watch short links?', a: 'Yes. DownSnap supports both full facebook.com URLs and short fb.watch links. Simply paste either format and it will work correctly.' },
-  { tags: ['facebook'], q: 'Can I download videos from Facebook groups or pages?', a: 'Yes. Any publicly accessible Facebook video — from personal profiles, groups, pages, or Facebook Watch — can be downloaded using DownSnap.' },
-  { tags: ['facebook'], q: 'Does DownSnap require my Facebook login?', a: 'No. DownSnap never asks for your Facebook credentials. It only works with publicly accessible content. Private posts require authentication, which DownSnap does not support.' },
+  { tags: ['facebook'], q: 'How do I download a Facebook video for free?', a: 'Go to the Facebook post, click the three-dot menu and choose "Copy link", or copy the URL from your browser. Paste it into ReelPanda and click "Download Free". Your video will be ready in HD within seconds — no login or app required.' },
+  { tags: ['facebook'], q: 'Can I download Facebook Reels without a watermark?', a: 'Yes. ReelPanda downloads the original source file directly from Facebook\'s servers — no watermarks are added and no re-encoding is done. What you download is exactly what Facebook serves, in full HD.' },
+  { tags: ['facebook'], q: 'How do I save a Facebook Story before it disappears?', a: 'Open the Facebook Story in your browser, copy the URL from the address bar, and paste it into ReelPanda. Click "Download Free" and save the story video or photo to your device in HD instantly.' },
+  { tags: ['facebook'], q: 'Does ReelPanda work with fb.watch short links?', a: 'Yes. ReelPanda supports both full facebook.com URLs and short fb.watch links. Simply paste either format and it will work correctly.' },
+  { tags: ['facebook'], q: 'Can I download videos from Facebook groups or pages?', a: 'Yes. Any publicly accessible Facebook video — from personal profiles, groups, pages, or Facebook Watch — can be downloaded using ReelPanda.' },
+  { tags: ['facebook'], q: 'Does ReelPanda require my Facebook login?', a: 'No. ReelPanda never asks for your Facebook credentials. It only works with publicly accessible content. Private posts require authentication, which ReelPanda does not support.' },
 
   // Instagram-specific
-  { tags: ['instagram'], q: 'How do I download Instagram Reels without a watermark?', a: 'Open the Instagram Reel in your browser or tap Share and copy the link. Paste it into DownSnap and click "Download Free". The Reel is downloaded at full quality with no watermark added.' },
-  { tags: ['instagram'], q: 'How do I download an entire Instagram carousel post?', a: 'Paste the Instagram post URL (e.g. instagram.com/p/XXXXXXX/) into DownSnap and click "Download Free". DownSnap extracts every image and video in the carousel as individual items — each with its own Download button.' },
-  { tags: ['instagram'], q: 'Can I download Instagram Stories anonymously?', a: 'DownSnap downloads public Instagram Stories anonymously without notifying the account owner. It only works with public accounts — private stories are not accessible.' },
-  { tags: ['instagram'], q: 'Can I download private Instagram posts?', a: 'No. DownSnap only works with publicly accessible content. Private accounts and posts require authentication which DownSnap does not support.' },
-  { tags: ['instagram'], q: 'What types of Instagram content can I download?', a: 'DownSnap supports Instagram Reels, posts (photos and videos), carousel/multi-slide posts, IGTV videos, and public Stories. Each item gets its own download button.' },
-  { tags: ['instagram'], q: 'Do I need an Instagram account to use DownSnap?', a: 'No. DownSnap works without any Instagram login. It only accesses publicly available content.' },
+  { tags: ['instagram'], q: 'How do I download Instagram Reels without a watermark?', a: 'Open the Instagram Reel in your browser or tap Share and copy the link. Paste it into ReelPanda and click "Download Free". The Reel is downloaded at full quality with no watermark added.' },
+  { tags: ['instagram'], q: 'How do I download an entire Instagram carousel post?', a: 'Paste the Instagram post URL (e.g. instagram.com/p/XXXXXXX/) into ReelPanda and click "Download Free". ReelPanda extracts every image and video in the carousel as individual items — each with its own Download button.' },
+  { tags: ['instagram'], q: 'Can I download Instagram Stories anonymously?', a: 'ReelPanda downloads public Instagram Stories anonymously without notifying the account owner. It only works with public accounts — private stories are not accessible.' },
+  { tags: ['instagram'], q: 'Can I download private Instagram posts?', a: 'No. ReelPanda only works with publicly accessible content. Private accounts and posts require authentication which ReelPanda does not support.' },
+  { tags: ['instagram'], q: 'What types of Instagram content can I download?', a: 'ReelPanda supports Instagram Reels, posts (photos and videos), carousel/multi-slide posts, IGTV videos, and public Stories. Each item gets its own download button.' },
+  { tags: ['instagram'], q: 'Do I need an Instagram account to use ReelPanda?', a: 'No. ReelPanda works without any Instagram login. It only accesses publicly available content.' },
 
   // YouTube-specific
-  { tags: ['youtube'], q: 'How do I download a YouTube video for free online?', a: 'Paste the YouTube video URL (e.g. youtube.com/watch?v=...) into DownSnap and click "Download Free". DownSnap will extract the highest available quality — typically 1080p HD — and let you download it directly to your device. No account, no app, completely free.' },
-  { tags: ['youtube'], q: 'How do I download YouTube Shorts for free?', a: 'Open the YouTube Short in your browser. Copy the URL (it will contain /shorts/ in the address). Paste it into DownSnap and click "Download Free". The Short will be saved in full HD quality with no watermark.' },
-  { tags: ['youtube'], q: 'What is the maximum quality DownSnap downloads from YouTube?', a: 'DownSnap downloads the best quality that includes both video and audio in a single file — typically 720p or 1080p. For some videos 4K may be available, subject to what the source provides.' },
-  { tags: ['youtube'], q: 'Does DownSnap need a YouTube account to download videos?', a: 'No. DownSnap works without any YouTube account or Google login. It only supports publicly accessible YouTube videos — age-gated and private videos are not supported.' },
-  { tags: ['youtube'], q: 'Can I download YouTube playlists with DownSnap?', a: 'DownSnap can process YouTube playlist URLs and will extract the available videos for download. Paste the playlist URL and click Download Free.' },
-  { tags: ['youtube'], q: 'Does DownSnap work as a YouTube to MP4 converter?', a: 'Yes. DownSnap downloads YouTube videos as MP4 files — the most widely compatible video format. Simply paste the YouTube URL and click Download Free to get your MP4.' },
+  { tags: ['youtube'], q: 'How do I download a YouTube video for free online?', a: 'Paste the YouTube video URL (e.g. youtube.com/watch?v=...) into ReelPanda and click "Download Free". ReelPanda will extract the highest available quality — typically 1080p HD — and let you download it directly to your device. No account, no app, completely free.' },
+  { tags: ['youtube'], q: 'How do I download YouTube Shorts for free?', a: 'Open the YouTube Short in your browser. Copy the URL (it will contain /shorts/ in the address). Paste it into ReelPanda and click "Download Free". The Short will be saved in full HD quality with no watermark.' },
+  { tags: ['youtube'], q: 'What is the maximum quality ReelPanda downloads from YouTube?', a: 'ReelPanda downloads the best quality that includes both video and audio in a single file — typically 720p or 1080p. For some videos 4K may be available, subject to what the source provides.' },
+  { tags: ['youtube'], q: 'Does ReelPanda need a YouTube account to download videos?', a: 'No. ReelPanda works without any YouTube account or Google login. It only supports publicly accessible YouTube videos — age-gated and private videos are not supported.' },
+  { tags: ['youtube'], q: 'Can I download YouTube playlists with ReelPanda?', a: 'ReelPanda can process YouTube playlist URLs and will extract the available videos for download. Paste the playlist URL and click Download Free.' },
+  { tags: ['youtube'], q: 'Does ReelPanda work as a YouTube to MP4 converter?', a: 'Yes. ReelPanda downloads YouTube videos as MP4 files — the most widely compatible video format. Simply paste the YouTube URL and click Download Free to get your MP4.' },
 
   // Pinterest-specific
-  { tags: ['pinterest'], q: 'Can I download Pinterest videos?', a: 'Yes. DownSnap supports downloading Pinterest videos and video pins. Open the Pinterest video in your browser, copy the URL (e.g. pinterest.com/pin/…), paste it into DownSnap, and click "Download Free". The video will be saved in HD with no watermark.' },
+  { tags: ['pinterest'], q: 'Can I download Pinterest videos?', a: 'Yes. ReelPanda supports downloading Pinterest videos and video pins. Open the Pinterest video in your browser, copy the URL (e.g. pinterest.com/pin/…), paste it into ReelPanda, and click "Download Free". The video will be saved in HD with no watermark.' },
   { tags: ['pinterest'], q: 'How do I save a Pinterest video to my phone?', a: 'Open the Pinterest video pin in your mobile browser, copy the URL from the address bar, and paste it into downsnap.in/pinterest.html. Tap "Download Free" — the video will save directly to your Camera Roll (iPhone) or Downloads folder (Android) without any app.' },
-  { tags: ['pinterest'], q: 'Do I need a Pinterest account to download pins?', a: 'No. DownSnap downloads public Pinterest videos without requiring any Pinterest login or account.' },
-  { tags: ['pinterest'], q: 'Can I download Pinterest idea pins?', a: 'DownSnap can download publicly accessible Pinterest video pins and idea pins that contain video content. Static image-only pins will download as images.' },
+  { tags: ['pinterest'], q: 'Do I need a Pinterest account to download pins?', a: 'No. ReelPanda downloads public Pinterest videos without requiring any Pinterest login or account.' },
+  { tags: ['pinterest'], q: 'Can I download Pinterest idea pins?', a: 'ReelPanda can download publicly accessible Pinterest video pins and idea pins that contain video content. Static image-only pins will download as images.' },
 
   // TikTok-specific
-  { tags: ['tiktok'], q: 'How do I download TikTok videos without watermark?', a: 'Copy the TikTok video URL (from the app tap Share → Copy Link, or copy from your browser). Paste it into DownSnap and click Download Free. The video is fetched directly from TikTok\'s servers — in many cases without the TikTok watermark.' },
-  { tags: ['tiktok'], q: 'Does DownSnap require a TikTok account?', a: 'No. DownSnap works without any TikTok login. It only works with publicly accessible TikTok videos — private accounts and videos require authentication which DownSnap does not support.' },
-  { tags: ['tiktok'], q: 'Can I download TikTok videos on iPhone?', a: 'Yes. Open DownSnap in Safari on your iPhone, paste the TikTok URL, and tap Download Free. The video will save to your Photos or Files app. No TikTok app needed.' },
-  { tags: ['tiktok'], q: 'Does DownSnap work with vm.tiktok.com short links?', a: 'Yes. DownSnap supports both full tiktok.com URLs and short vm.tiktok.com links. Just paste either format and click Download Free.' },
+  { tags: ['tiktok'], q: 'How do I download TikTok videos without watermark?', a: 'Copy the TikTok video URL (from the app tap Share → Copy Link, or copy from your browser). Paste it into ReelPanda and click Download Free. The video is fetched directly from TikTok\'s servers — in many cases without the TikTok watermark.' },
+  { tags: ['tiktok'], q: 'Does ReelPanda require a TikTok account?', a: 'No. ReelPanda works without any TikTok login. It only works with publicly accessible TikTok videos — private accounts and videos require authentication which ReelPanda does not support.' },
+  { tags: ['tiktok'], q: 'Can I download TikTok videos on iPhone?', a: 'Yes. Open ReelPanda in Safari on your iPhone, paste the TikTok URL, and tap Download Free. The video will save to your Photos or Files app. No TikTok app needed.' },
+  { tags: ['tiktok'], q: 'Does ReelPanda work with vm.tiktok.com short links?', a: 'Yes. ReelPanda supports both full tiktok.com URLs and short vm.tiktok.com links. Just paste either format and click Download Free.' },
 ];
 
 function getFaqForPage() {
@@ -694,7 +694,7 @@ function initLegalBanner() {
   banner.className = 'legal-banner';
   banner.innerHTML = `
     <p>
-      By using DownSnap, you agree to our <a href="/terms.html">Terms of Service</a> and <a href="/privacy.html">Privacy Policy</a>. 
+      By using ReelPanda, you agree to our <a href="/terms.html">Terms of Service</a> and <a href="/privacy.html">Privacy Policy</a>. 
       You are solely responsible for ensuring you have the right to download and use the media. 
       Using this site constitutes full legal acceptance of these terms.
     </p>
