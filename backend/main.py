@@ -606,6 +606,18 @@ def run_yt_dlp(url: str) -> dict:
     except yt_dlp.utils.DownloadError as exc:
         err_str = str(exc)
 
+        # If IPv4 cannot reach the source on this host, retry once using the
+        # system's default address selection rather than failing extraction.
+        if is_instagram and opts.get("source_address"):
+            fallback_opts = dict(opts)
+            fallback_opts.pop("source_address", None)
+            try:
+                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                return info or {}
+            except yt_dlp.utils.DownloadError:
+                pass
+
         # ── YouTube retry with individual clients ──────────────────────
         if not is_youtube or "player response" not in err_str.lower():
             raise
