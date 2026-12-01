@@ -154,6 +154,27 @@ class InstagramMediaSelectionTests(unittest.TestCase):
             "https://www.instagram.com/reel/DgYCqnHImP1/",
         )
 
+    def test_audio_preserving_route_accepts_instagram_video_permalink_types(self):
+        supported = [
+            "https://www.instagram.com/p/Df7UdHHzgnl/",
+            "https://www.instagram.com/reel/DgYCqnHImP1/",
+            "https://www.instagram.com/reels/DgYCqnHImP1/",
+            "https://www.instagram.com/tv/AbCdEf12345/",
+        ]
+        for url in supported:
+            with self.subTest(url=url):
+                self.assertTrue(main._is_supported_instagram_video_url(main.sanitize_url(url)))
+
+    def test_audio_preserving_route_rejects_non_video_instagram_pages(self):
+        unsupported = [
+            "https://www.instagram.com/stories/example/123456/",
+            "https://www.instagram.com/example/",
+            "https://example.com/p/Df7UdHHzgnl/",
+        ]
+        for url in unsupported:
+            with self.subTest(url=url):
+                self.assertFalse(main._is_supported_instagram_video_url(url))
+
     def test_extracts_separate_video_and_audio_streams(self):
         formats = [
             {
