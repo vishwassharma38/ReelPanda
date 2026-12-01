@@ -1006,6 +1006,17 @@ GENERIC_SCRAPERS = [
 ]
 
 
+async def instagram_direct_fetch(url: str) -> Optional[list[dict]]:
+    """Try the direct Instagram extractor independently for media enrichment."""
+    if not _instagram_direct.is_available():
+        return None
+    try:
+        return await _instagram_direct.fetch(url)
+    except Exception as exc:
+        print(f"[Hydra] Instagram metadata enrichment failed: {exc}")
+        return None
+
+
 async def hydra_fetch(url: str, platform: str = "generic") -> Optional[list[dict]]:
     """Try available scrapers in order. Return the first successful result.
 
