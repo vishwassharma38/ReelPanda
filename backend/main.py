@@ -490,18 +490,24 @@ def run_yt_dlp(url: str) -> dict:
     """
     opts = dict(YDL_OPTS_BASE)
     # Deep-copy extractor_args so mutations don't bleed between calls
-    opts["extractor_args"] = {k: dict(v) for k, v in YDL_OPTS_BASE["extractor_args"].items()}
-    # Set dynamic Referer header matching the target site
-    opts["http_headers"] = _make_headers_for_url(url)
+    opts["extractor_args"] = {
+        k: dict(v) for k, v in YDL_OPTS_BASE.get("extractor_args", {}).items()
+    }
 
+    is_instagram = classify_url(url) == "instagram"
     is_youtube = "youtube.com" in url or "youtu.be" in url
 
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-        return info or {}
-    except yt_dlp.utils.YoutubeDLError:
+    if is_instagram:
+        # Let yt-dlp's Instagram extractor manage its own headers
+        # and browser impersonation.
+        opts.pop("http_headers", None)
         opts.pop("impersonate", None)
+        opts["extractor_args"].pop("instagram", None)
+    else:
+        # Set dynamic Referer header matching the target site
+        opts["http_headers"] = _make_headers_for_url(url)
+
+    try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
         return info or {}
@@ -530,6 +536,11 @@ def run_yt_dlp(url: str) -> dict:
 
         # All clients exhausted
         raise last_exc
+    except yt_dlp.utils.YoutubeDLError:
+        opts.pop("impersonate", None)
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        return info or {}
 
 
 # ─────────────────────────────────────────────
