@@ -1,6 +1,6 @@
 <div align="center">
 
-# DownSnap 🎬
+# ReelPanda 🎬
 
 **Free HD video & photo downloader for Facebook, Instagram, YouTube, TikTok and 1800+ sites.**  
 No watermark · No login · No app · Instant downloads.
@@ -15,9 +15,9 @@ No watermark · No login · No app · Instant downloads.
 
 ---
 
-## What is DownSnap?
+## What is ReelPanda?
 
-DownSnap is a self-hosted, open-source media downloader with a clean web interface. It extracts and proxies media directly from source platforms. Separate audio/video streams are temporarily staged for FFmpeg merging, then removed after the download response; ReelPanda does not retain a media library.
+ReelPanda is a self-hosted, open-source media downloader with a clean web interface. It extracts and proxies media directly from source platforms. Separate audio/video streams are temporarily staged for FFmpeg merging, then removed after the download response; ReelPanda does not retain a media library.
 
 **Powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp)** — the industry-standard extraction engine with support for **1800+ websites**.
 
@@ -43,7 +43,7 @@ DownSnap is a self-hosted, open-source media downloader with a clean web interfa
 ## Project Structure
 
 ```
-downsnap/
+ReelPanda/
 ├── backend/
 │   ├── main.py          # FastAPI app — yt-dlp extraction + streaming proxy
 │   ├── scrapers.py      # Hydra fallback scraper network (Cobalt, SnapInsta)
@@ -85,14 +85,14 @@ The API is now live at **http://localhost:8000**.
 
 FFmpeg merges separate video and audio tracks into a single MP4. ReelPanda binds Instagram metadata extraction to IPv4 because some Instagram routes omit the audio format over IPv6. On Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH. Render's native Python runtime includes FFmpeg, so no extra system package is required there.
 
-| Endpoint | Method | Description |
-|---|---|---|
-| `/api/fetch-info` | `POST` | Extract media metadata from a URL |
-| `/api/download-proxy` | `GET` | Stream a progressive media file to the client |
-| `/api/download-merge` | `GET` | Merge separate video/audio streams into an MP4 download |
-| `/api/download-instagram` | `GET` | Download an individual Instagram Reel through yt-dlp and verify its audio track |
-| `/health` | `GET` | Health check |
-| `/docs` | `GET` | Interactive Swagger UI |
+| Endpoint                  | Method | Description                                                                     |
+| ------------------------- | ------ | ------------------------------------------------------------------------------- |
+| `/api/fetch-info`         | `POST` | Extract media metadata from a URL                                               |
+| `/api/download-proxy`     | `GET`  | Stream a progressive media file to the client                                   |
+| `/api/download-merge`     | `GET`  | Merge separate video/audio streams into an MP4 download                         |
+| `/api/download-instagram` | `GET`  | Download an individual Instagram Reel through yt-dlp and verify its audio track |
+| `/health`                 | `GET`  | Health check                                                                    |
+| `/docs`                   | `GET`  | Interactive Swagger UI                                                          |
 
 ### 2 · Open the frontend
 
@@ -112,7 +112,7 @@ python -m http.server 3000
 
 ### Render.com — Recommended ✅
 
-Render is the best free option for DownSnap. Unlike Vercel (serverless-only), Render runs FastAPI as a persistent process, which is required for yt-dlp and streaming downloads to work correctly.
+Render is the best free option for ReelPanda. Unlike Vercel (serverless-only), Render runs FastAPI as a persistent process, which is required for yt-dlp and streaming downloads to work correctly.
 
 **Free tier:** 750 hours/month — enough to run one instance 24/7.  
 **Cold start:** ~30 seconds after 15 minutes of inactivity on the free plan.
@@ -130,19 +130,19 @@ Render is the best free option for DownSnap. Unlike Vercel (serverless-only), Re
 2. Connect your GitHub repo
 3. Set the following:
 
-| Setting | Value |
-|---|---|
-| **Root Directory** | `backend` |
-| **Build Command** | `pip install -r requirements.txt` |
-| **Start Command** | `uvicorn main:app --host 0.0.0.0 --port $PORT` |
-| **Plan** | Free |
+| Setting            | Value                                          |
+| ------------------ | ---------------------------------------------- |
+| **Root Directory** | `backend`                                      |
+| **Build Command**  | `pip install -r requirements.txt`              |
+| **Start Command**  | `uvicorn main:app --host 0.0.0.0 --port $PORT` |
+| **Plan**           | Free                                           |
 
 4. Add environment variables (optional):
 
-| Variable | Description |
-|---|---|
-| `DOWNSNAP_PROXY` | Proxy URL for yt-dlp (e.g. `http://user:pass@host:port`) |
-| `ALLOWED_ORIGINS` | CORS origin whitelist. Leave `*` for public use. |
+| Variable          | Description                                              |
+| ----------------- | -------------------------------------------------------- |
+| `REELPANDA_PROXY` | Proxy URL for yt-dlp (e.g. `http://user:pass@host:port`) |
+| `ALLOWED_ORIGINS` | CORS origin whitelist. Leave `*` for public use.         |
 
 5. Click **Create Web Service** — your app is live in ~2 minutes ✅
 
@@ -157,11 +157,13 @@ Render is the best free option for DownSnap. Unlike Vercel (serverless-only), Re
 Extracts all downloadable media from a public URL.
 
 **Request:**
+
 ```json
 { "url": "https://www.instagram.com/p/ABC123/" }
 ```
 
 **Response:**
+
 ```json
 {
   "platform": "instagram",
@@ -193,16 +195,16 @@ Extracts all downloadable media from a public URL.
 
 **Error codes:**
 
-| Code | Meaning |
-|---|---|
-| `400` | Bad URL or unsupported site |
+| Code  | Meaning                                                      |
+| ----- | ------------------------------------------------------------ |
+| `400` | Bad URL or unsupported site                                  |
 | `403` | Private, age-restricted, DRM-protected, or paywalled content |
-| `404` | Post deleted or not found |
-| `410` | Content removed (copyright / policy) |
-| `422` | Extraction failed |
-| `429` | Rate limited by the source platform |
-| `451` | Geo-restricted content |
-| `503` | Network error or temporary block |
+| `404` | Post deleted or not found                                    |
+| `410` | Content removed (copyright / policy)                         |
+| `422` | Extraction failed                                            |
+| `429` | Rate limited by the source platform                          |
+| `451` | Geo-restricted content                                       |
+| `503` | Network error or temporary block                             |
 
 ---
 
@@ -210,11 +212,11 @@ Extracts all downloadable media from a public URL.
 
 Proxies a remote media file directly to the browser as a download.
 
-| Parameter | Type | Required | Description |
-|---|---|---|---|
-| `media_url` | `string` | ✅ | Direct CDN media URL |
-| `filename` | `string` | ❌ | Override the downloaded filename |
-| `source_url` | `string` | ❌ | Original page URL (used to set `Referer` header) |
+| Parameter    | Type     | Required | Description                                      |
+| ------------ | -------- | -------- | ------------------------------------------------ |
+| `media_url`  | `string` | ✅       | Direct CDN media URL                             |
+| `filename`   | `string` | ❌       | Override the downloaded filename                 |
+| `source_url` | `string` | ❌       | Original page URL (used to set `Referer` header) |
 
 Supports HTTP **Range** requests — video scrubbing works natively in the browser.
 
@@ -222,21 +224,21 @@ Supports HTTP **Range** requests — video scrubbing works natively in the brows
 
 Instagram video posts (`/p/`), Reels (`/reel/` and `/reels/`), and legacy IGTV (`/tv/`) links use yt-dlp's full download pipeline rather than proxying the initial metadata URL. The endpoint tries IPv4 first, retries with the default network route, lets yt-dlp/FFmpeg select and merge the available formats, and uses FFprobe to verify that the finished file actually contains an audio stream. It returns an explicit error instead of silently serving a video-only MP4 when Instagram does not expose audio.
 
-| Parameter | Type | Required | Description |
-|---|---|---|---|
-| `source_url` | `string` | ✅ | Original Instagram `/reel/` or `/reels/` URL |
-| `filename` | `string` | ❌ | MP4 download filename |
+| Parameter    | Type     | Required | Description                                  |
+| ------------ | -------- | -------- | -------------------------------------------- |
+| `source_url` | `string` | ✅       | Original Instagram `/reel/` or `/reels/` URL |
+| `filename`   | `string` | ❌       | MP4 download filename                        |
 
 ### `GET /api/download-merge`
 
 Used when extraction finds separate video-only and audio-only streams. FFmpeg reads both remote streams, muxes them into one MP4, and stages only the completed output temporarily. ReelPanda deletes that output after the response. Progressive files that already contain audio continue to use `/api/download-proxy`.
 
-| Parameter | Type | Required | Description |
-|---|---|---|---|
-| `video_url` | `string` | ✅ | Direct video-only stream URL |
-| `audio_url` | `string` | ✅ | Direct audio-only stream URL |
-| `filename` | `string` | ❌ | MP4 download filename |
-| `source_url` | `string` | ❌ | Original post URL, used as the request Referer |
+| Parameter    | Type     | Required | Description                                    |
+| ------------ | -------- | -------- | ---------------------------------------------- |
+| `video_url`  | `string` | ✅       | Direct video-only stream URL                   |
+| `audio_url`  | `string` | ✅       | Direct audio-only stream URL                   |
+| `filename`   | `string` | ❌       | MP4 download filename                          |
+| `source_url` | `string` | ❌       | Original post URL, used as the request Referer |
 
 The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be adjusted with `MAX_MERGE_OUTPUT_BYTES`.
 
@@ -244,18 +246,18 @@ The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be a
 
 ## Supported Platforms
 
-| Platform | Videos | Photos | Carousels | Stories | Reels |
-|---|---|---|---|---|---|
-| Facebook | ✅ | — | — | ✅ | ✅ |
-| Instagram | ✅ | ✅ | ✅ | ✅ | ✅ |
-| YouTube | ✅ | — | — | — | ✅ Shorts |
-| TikTok | ✅ | — | — | — | — |
-| Twitter / X | ✅ | — | — | — | — |
-| Vimeo | ✅ | — | — | — | — |
-| Reddit | ✅ | — | — | — | — |
-| Dailymotion | ✅ | — | — | — | — |
-| Twitch | ✅ Clips/VODs | — | — | — | — |
-| **1800+ others** | ✅ via yt-dlp | | | | |
+| Platform         | Videos        | Photos | Carousels | Stories | Reels     |
+| ---------------- | ------------- | ------ | --------- | ------- | --------- |
+| Facebook         | ✅            | —      | —         | ✅      | ✅        |
+| Instagram        | ✅            | ✅     | ✅        | ✅      | ✅        |
+| YouTube          | ✅            | —      | —         | —       | ✅ Shorts |
+| TikTok           | ✅            | —      | —         | —       | —         |
+| Twitter / X      | ✅            | —      | —         | —       | —         |
+| Vimeo            | ✅            | —      | —         | —       | —         |
+| Reddit           | ✅            | —      | —         | —       | —         |
+| Dailymotion      | ✅            | —      | —         | —       | —         |
+| Twitch           | ✅ Clips/VODs | —      | —         | —       | —         |
+| **1800+ others** | ✅ via yt-dlp |        |           |         |           |
 
 > Only **public** content is supported. Private, age-gated, DRM-protected, or paywalled content cannot be downloaded.
 
@@ -263,10 +265,10 @@ The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be a
 
 ## Environment Variables
 
-| Variable | Default | Description |
-|---|---|---|
-| `DOWNSNAP_PROXY` | _(unset)_ | HTTP/SOCKS proxy passed to yt-dlp |
-| `ALLOWED_ORIGINS` | `*` | Comma-separated CORS origins, or `*` for all |
+| Variable          | Default   | Description                                  |
+| ----------------- | --------- | -------------------------------------------- |
+| `REELPANDA_PROXY` | _(unset)_ | HTTP/SOCKS proxy passed to yt-dlp            |
+| `ALLOWED_ORIGINS` | `*`       | Comma-separated CORS origins, or `*` for all |
 
 **Cookie support:** Place a `cookies.txt` (Netscape format) inside `backend/` to bypass age restrictions or bot detection. yt-dlp picks it up automatically.
 
@@ -274,14 +276,14 @@ The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be a
 
 ## Tech Stack
 
-| Layer | Technology |
-|---|---|
-| Backend | [FastAPI](https://fastapi.tiangolo.com) + [uvicorn](https://www.uvicorn.org) |
-| Extraction | [yt-dlp](https://github.com/yt-dlp/yt-dlp) |
-| HTTP client | [httpx](https://www.python-httpx.org) (async, streaming) |
-| Frontend | Vanilla HTML + CSS + JavaScript (no framework, no build step) |
-| Fonts | [Geist](https://vercel.com/font) via Google Fonts |
-| Deployment | [Render.com](https://render.com) (free tier) |
+| Layer       | Technology                                                                   |
+| ----------- | ---------------------------------------------------------------------------- |
+| Backend     | [FastAPI](https://fastapi.tiangolo.com) + [uvicorn](https://www.uvicorn.org) |
+| Extraction  | [yt-dlp](https://github.com/yt-dlp/yt-dlp)                                   |
+| HTTP client | [httpx](https://www.python-httpx.org) (async, streaming)                     |
+| Frontend    | Vanilla HTML + CSS + JavaScript (no framework, no build step)                |
+| Fonts       | [Geist](https://vercel.com/font) via Google Fonts                            |
+| Deployment  | [Render.com](https://render.com) (free tier)                                 |
 
 ---
 
