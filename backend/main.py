@@ -518,12 +518,18 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
         media_url, media_audio_url = extract_best_formats(entry["formats"])
 
     # ── Strategy 2: requested_formats (yt-dlp best-pick) ─────
-    if not media_url and entry.get("requested_formats"):
-        if _has_video_formats(entry["requested_formats"]):
+    # A previous strategy may have selected a video-only URL. Still inspect
+    # requested_formats so we can fill in a missing companion audio stream.
+    if entry.get("requested_formats") and (not media_url or not media_audio_url):
+        if _has_video_formats(entry["requested_formats"]) or any(
+            f.get("acodec") not in (None, "none", "") for f in entry["requested_formats"] if f.get("url")
+        ):
             media_type = "video"
-        elif any(f.get("acodec") not in (None, "none", "") for f in entry["requested_formats"] if f.get("url")):
-            media_type = "video"
-        media_url, media_audio_url = extract_best_formats(entry["requested_formats"])
+        requested_url, requested_audio_url = extract_best_formats(entry["requested_formats"])
+        if not media_url:
+            media_url = requested_url
+        if not media_audio_url:
+            media_audio_url = requested_audio_url
 
     # ── Strategy 3: direct url field ─────────────────────────
     if not media_url and entry.get("url"):
@@ -810,8 +816,8 @@ async def fetch_info(payload: FetchRequest):
                     status_code=404,
                     detail={
                         "code": "no_media",
-                        "message": "Instagram requires authentication to access this post.",
-                        "hint": "Try again in a moment, or ensure the post is publicly accessible.",
+                        "message": "We couldn't retrieve this Instagram post.",
+                        "hint": "The post may be private or unavailable, or Instagram may be temporarily restricting automated access. Check that it is public and try again later.",
                     },
                 )
 
@@ -919,21 +925,47 @@ async def download_merge(
             "-i", audio_path,
             "-map", "0:v:0",
             "-map", "1:a:0",
-            "-c:v", "copy",
-            "-c:a", "aac",
-            "-b:a", "192k",
-            "-shortest",
+            "-c", "copy",
             "-movflags", "+faststart",
             output_path,
         ]
-        result = await asyncio.to_thread(
-            subprocess.run,
-            command,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
+
+        async def run_ffmpeg_merge() -> subprocess.CompletedProcess:
+            # First attempt a lossless stream copy. If the source audio codec
+            # is not MP4-compatible, retry with AAC audio while copying video.
+            result = subprocess.run(command, capture_output=True, text=True, timeout=300, check=False)
+            if result.returncode == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) > 0:
+                return result
+
+            try:
+                os.remove(output_path)
+            except FileNotFoundError:
+                pass
+
+            fallback_command = [
+                ffmpeg,
+                "-hide_banner",
+                "-loglevel", "error",
+                "-y",
+                "-i", video_path,
+                "-i", audio_path,
+                "-map", "0:v:0",
+                "-map", "1:a:0",
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-movflags", "+faststart",
+                output_path,
+            ]
+            return subprocess.run(
+                fallback_command,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+
+        result = await asyncio.to_thread(run_ffmpeg_merge)
         if result.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             logger.error("FFmpeg merge failed (exit=%s): %s", result.returncode, (result.stderr or "")[-4000:])
             raise HTTPException(
