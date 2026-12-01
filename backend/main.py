@@ -905,27 +905,70 @@ async def download_instagram(
 
     temp_root = tempfile.mkdtemp(prefix="reelpanda-instagram-")
 
-    def find_downloaded_video(download_dir: str, info: dict) -> Optional[str]:
+    def find_downloaded_videos(download_dir: str, info: dict) -> list[str]:
         possible_paths = [
             info.get("filepath"),
             info.get("_filename"),
         ]
-        possible_paths.extend(
-            item.get("filepath")
-            for item in (info.get("requested_downloads") or [])
-            if isinstance(item, dict)
-        )
+        candidates = []
         for path in possible_paths:
             if path and os.path.isfile(path) and os.path.getsize(path) > 0:
-                return path
+                candidates.append(path)
 
-        candidates = [
-            os.path.join(download_dir, name)
-            for name in os.listdir(download_dir)
-            if os.path.splitext(name)[1].lower() in {".mp4", ".mkv", ".mov", ".m4v", ".webm"}
-        ]
-        candidates = [path for path in candidates if os.path.isfile(path) and os.path.getsize(path) > 0]
-        return max(candidates, key=os.path.getsize) if candidates else None
+        for name in os.listdir(download_dir):
+            path = os.path.join(download_dir, name)
+            if os.path.splitext(name)[1].lower() in {".mp4", ".mkv", ".mov", ".m4v", ".webm"}:
+                if os.path.isfile(path) and os.path.getsize(path) > 0:
+                    candidates.append(path)
+
+        # Preserve insertion order while removing duplicates; prefer yt-dlp's
+        # postprocessed filepath before any intermediate stream files.
+        return list(dict.fromkeys(candidates))
+
+    def probe_audio(path: str, ffprobe: str) -> tuple[bool, str]:
+        try:
+            probe = subprocess.run(
+                [
+                    ffprobe,
+                    "-v", "error",
+                    "-select_streams", "a:0",
+                    "-show_entries", "stream=codec_type",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if probe.returncode != 0:
+                return False, (probe.stderr or "FFprobe could not inspect the downloaded media")[-1000:]
+            return "audio" in (probe.stdout or "").lower(), ""
+        except subprocess.TimeoutExpired:
+            return False, "FFprobe timed out while checking the downloaded media"
+
+    def describe_formats(info: dict) -> dict:
+        def summarize(fmt: dict) -> dict:
+            return {
+                "format_id": fmt.get("format_id"),
+                "ext": fmt.get("ext"),
+                "protocol": fmt.get("protocol"),
+                "vcodec": fmt.get("vcodec"),
+                "acodec": fmt.get("acodec"),
+                "height": fmt.get("height"),
+                "has_fragments": bool(fmt.get("fragments")),
+            }
+
+        requested = info.get("requested_downloads") or []
+        return {
+            "yt_dlp_version": getattr(yt_dlp.version, "__version__", "unknown"),
+            "formats": [summarize(fmt) for fmt in (info.get("formats") or [])[:30]],
+            "selected": [
+                summarize(item)
+                for item in requested
+                if isinstance(item, dict)
+            ],
+        }
 
     def download_attempt(download_dir: str, source_address: Optional[str]) -> tuple[Optional[str], str]:
         os.makedirs(download_dir, exist_ok=True)
@@ -941,7 +984,9 @@ async def download_instagram(
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
-            "format": "bestvideo*+bestaudio/best",
+            # Prefer separately identified video + audio. Fall back to a
+            # single combined format only when yt-dlp cannot form that pair.
+            "format": "bv+ba/b",
             "merge_output_format": "mp4",
             "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
             "writethumbnail": False,
@@ -963,28 +1008,27 @@ async def download_instagram(
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(normalized_url, download=True) or {}
-            video_path = find_downloaded_video(download_dir, info)
-            if not video_path:
-                return None, "yt-dlp finished without producing a video file"
-            probe = subprocess.run(
-                [
-                    ffprobe,
-                    "-v", "error",
-                    "-select_streams", "a:0",
-                    "-show_entries", "stream=codec_type",
-                    "-of", "default=noprint_wrappers=1:nokey=1",
-                    video_path,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
+
+            logger.info(
+                "[instagram-download] Extraction diagnostics: %s",
+                describe_formats(info),
             )
-            if probe.returncode != 0:
-                return None, (probe.stderr or "FFprobe could not inspect the downloaded MP4")[-1000:]
-            if "audio" not in (probe.stdout or "").lower():
-                return None, "yt-dlp selected a video file, but the file contains no audio stream"
-            return video_path, ""
+
+            candidates = find_downloaded_videos(download_dir, info)
+            if not candidates:
+                return None, "yt-dlp finished without producing a video file"
+
+            last_probe_error = ""
+            for video_path in candidates:
+                has_audio, probe_error = probe_audio(video_path, ffprobe)
+                if has_audio:
+                    return video_path, ""
+                if probe_error:
+                    last_probe_error = probe_error
+
+            if last_probe_error:
+                return None, last_probe_error
+            return None, "yt-dlp produced video files, but none contained an audio stream"
         except yt_dlp.utils.DownloadError as exc:
             return None, str(exc)[-1500:]
         except subprocess.TimeoutExpired:
