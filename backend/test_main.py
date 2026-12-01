@@ -118,5 +118,94 @@ class RunYtDlpTests(unittest.TestCase):
         self.assertNotIn("impersonate", FakeYoutubeDL.instances[1])
 
 
+
+class InstagramMediaSelectionTests(unittest.TestCase):
+    def test_plural_reels_path_is_normalized_for_ytdlp(self):
+        self.assertEqual(
+            main.sanitize_url("https://www.instagram.com/reels/DgYCqnHImP1/"),
+            "https://www.instagram.com/reel/DgYCqnHImP1/",
+        )
+
+    def test_extracts_separate_video_and_audio_streams(self):
+        formats = [
+            {
+                "format_id": "video-1080",
+                "url": "https://cdn.example/video-1080.mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "height": 1080,
+                "fps": 30,
+            },
+            {
+                "format_id": "video-720",
+                "url": "https://cdn.example/video-720.mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "height": 720,
+                "fps": 30,
+            },
+            {
+                "format_id": "audio",
+                "url": "https://cdn.example/audio.m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a",
+                "abr": 128,
+            },
+        ]
+
+        self.assertEqual(
+            main.extract_best_formats(formats),
+            (
+                "https://cdn.example/video-1080.mp4",
+                "https://cdn.example/audio.m4a",
+            ),
+        )
+
+    def test_progressive_format_does_not_require_merge(self):
+        formats = [
+            {
+                "format_id": "combined",
+                "url": "https://cdn.example/combined.mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "height": 720,
+            },
+        ]
+
+        self.assertEqual(
+            main.extract_best_formats(formats),
+            ("https://cdn.example/combined.mp4", None),
+        )
+
+    def test_media_item_includes_audio_url(self):
+        entry = {
+            "formats": [
+                {
+                    "url": "https://cdn.example/video.mp4",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "height": 1080,
+                },
+                {
+                    "url": "https://cdn.example/audio.m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a",
+                    "abr": 128,
+                },
+            ],
+            "duration": 12,
+        }
+
+        item = main._build_media_item_from_entry(entry)
+
+        self.assertEqual(item.type, "video")
+        self.assertEqual(item.url, "https://cdn.example/video.mp4")
+        self.assertEqual(item.audio_url, "https://cdn.example/audio.m4a")
+
+
 if __name__ == "__main__":
     unittest.main()
