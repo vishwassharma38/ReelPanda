@@ -1,5 +1,5 @@
 """
-DownSnap Backend - FastAPI + yt-dlp media downloader proxy
+ReelPanda Backend - FastAPI + yt-dlp media downloader proxy
 """
 
 import asyncio
@@ -28,13 +28,13 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, field_validator
 
-logger = logging.getLogger("downsnap")
+logger = logging.getLogger("reelpanda")
 
 # ─────────────────────────────────────────────
 # App bootstrap
 # ─────────────────────────────────────────────
 app = FastAPI(
-    title="DownSnap API",
+    title="ReelPanda API",
     description="Proxy media downloader for Facebook, Instagram, and public video URLs.",
     version="1.0.0",
 )
@@ -92,7 +92,7 @@ async def stop_keep_alive() -> None:
         _ping_task.cancel()
 
 # In production set ALLOWED_ORIGINS to your frontend domain, e.g.:
-#   ALLOWED_ORIGINS=https://downsnap.onrender.com
+#   ALLOWED_ORIGINS=https://reelpanda.onrender.com
 # Leave unset (or "*") for local development.
 _raw_origins = os.getenv("ALLOWED_ORIGINS", "*")
 _cors_origins: list[str] = (
@@ -114,11 +114,11 @@ app.add_middleware(
 # ─────────────────────────────────────────────
 SEO_PAGES = {
     "youtube-downloader": {
-        "title": "YouTube Video Downloader Free Online - DownSnap",
+        "title": "YouTube Video Downloader Free Online - ReelPanda",
         "description": "Download YouTube videos free online in HD. No app, no login, no watermark. Supports YouTube Shorts, 1080p & 4K. The fastest YouTube video downloader.",
-        "og_title": "YouTube Video Downloader - DownSnap",
+        "og_title": "YouTube Video Downloader - ReelPanda",
         "og_desc": "Download YouTube videos free in HD. YouTube Shorts, 1080p & 4K supported. No watermark, no app.",
-        "tw_title": "YouTube Video Downloader Free - DownSnap",
+        "tw_title": "YouTube Video Downloader Free - ReelPanda",
         "tw_desc": "Download any YouTube video free in HD. Shorts, 1080p & 4K. No login needed.",
         "h1": "YouTube Video Downloader &mdash; HD, No Watermark, Free",
         "hero_sub": "Paste any YouTube link below and download in seconds. Works with YouTube Shorts, playlists and regular videos. 1080p HD &amp; 4K supported.",
@@ -126,11 +126,11 @@ SEO_PAGES = {
         "breadcrumb": "YouTube Downloader",
     },
     "instagram-downloader": {
-        "title": "Instagram Video & Photo Downloader Free - DownSnap",
+        "title": "Instagram Video & Photo Downloader Free - ReelPanda",
         "description": "Download Instagram Reels, posts, carousels & photos free online. No watermark, no login. Save any Instagram content in original quality instantly.",
-        "og_title": "Instagram Downloader - DownSnap",
+        "og_title": "Instagram Downloader - ReelPanda",
         "og_desc": "Download Instagram Reels, posts & photos free. No watermark, no login. Save any IG content instantly.",
-        "tw_title": "Instagram Downloader Free - DownSnap",
+        "tw_title": "Instagram Downloader Free - ReelPanda",
         "tw_desc": "Download Instagram Reels & posts free. No watermark. Save any IG content instantly.",
         "h1": "Instagram Video &amp; Photo Downloader &mdash; No Watermark",
         "hero_sub": "Paste any Instagram link below. Works with Reels, posts, carousels and IGTV. Download in original quality with zero watermark.",
@@ -138,11 +138,11 @@ SEO_PAGES = {
         "breadcrumb": "Instagram Downloader",
     },
     "online-video-downloader": {
-        "title": "Online Video Downloader Free - DownSnap | Download Any Video from Any Website",
+        "title": "Online Video Downloader Free - ReelPanda | Download Any Video from Any Website",
         "description": "Free online video downloader for YouTube, Instagram, Facebook, Pinterest, TikTok & 1800+ sites. Download any video from any website in HD. No app, no login, no watermark.",
-        "og_title": "Online Video Downloader - DownSnap | Any Website",
+        "og_title": "Online Video Downloader - ReelPanda | Any Website",
         "og_desc": "Download any video from 1800+ sites free. YouTube, Instagram, Facebook, TikTok & more. HD quality, no watermark, no login.",
-        "tw_title": "Online Video Downloader - DownSnap",
+        "tw_title": "Online Video Downloader - ReelPanda",
         "tw_desc": "Free online video downloader for 1800+ sites. HD quality, no watermark, no login. Download any video from any website.",
         "h1": "Free Online Video Downloader &mdash; Download Any Video from 1800+ Sites",
         "hero_sub": "The best <strong>any video downloader</strong> — works with YouTube, Instagram, Facebook, Pinterest, TikTok, Twitter/X, Kuaishou and <strong>1800+ sites</strong>. HD quality, no watermark, no login.",
@@ -150,11 +150,11 @@ SEO_PAGES = {
         "breadcrumb": "Any Video Downloader",
     },
     "facebook-video-downloader": {
-        "title": "Facebook Video Downloader Free Online - DownSnap",
+        "title": "Facebook Video Downloader Free Online - ReelPanda",
         "description": "Download Facebook videos and Reels free online in HD. No watermark, no login. Save Facebook Watch videos, Reels & Stories instantly to your device.",
-        "og_title": "Facebook Video Downloader - DownSnap",
+        "og_title": "Facebook Video Downloader - ReelPanda",
         "og_desc": "Download Facebook videos & Reels free in HD. No watermark, no login. Save any FB video instantly.",
-        "tw_title": "Facebook Video Downloader - DownSnap",
+        "tw_title": "Facebook Video Downloader - ReelPanda",
         "tw_desc": "Download Facebook videos & Reels free. HD quality, no watermark.",
         "h1": "Facebook Video Downloader &mdash; Download Reels &amp; Videos in HD",
         "hero_sub": "Paste any Facebook link below. Works with Reels, Watch videos, Stories and regular posts. Download in HD with no watermark.",
@@ -162,11 +162,11 @@ SEO_PAGES = {
         "breadcrumb": "Facebook Downloader",
     },
     "pinterest-video-downloader": {
-        "title": "Pinterest Video Downloader Free Online - DownSnap",
+        "title": "Pinterest Video Downloader Free Online - ReelPanda",
         "description": "Download Pinterest videos and video pins free online in HD. No watermark, no login. Save any Pinterest video directly to your device instantly.",
-        "og_title": "Pinterest Video Downloader - DownSnap",
+        "og_title": "Pinterest Video Downloader - ReelPanda",
         "og_desc": "Download Pinterest videos free in HD. No watermark, no login. Save any Pinterest pin video.",
-        "tw_title": "Pinterest Video Downloader - DownSnap",
+        "tw_title": "Pinterest Video Downloader - ReelPanda",
         "tw_desc": "Download Pinterest videos free. HD quality, no watermark.",
         "h1": "Pinterest Video Downloader &mdash; Save Pinterest Videos in HD",
         "hero_sub": "Paste any Pinterest link below. Works with video pins and idea pins. Download in original HD quality with no watermark.",
@@ -192,7 +192,7 @@ async def seo_redirect_middleware(request: Request, call_next):
     url = request.url
     host = url.hostname or ""
 
-    # Redirect www.downsnap.in → downsnap.in
+    # Redirect www.reelpanda.me → reelpanda.me
     if host.startswith("www."):
         canonical = url.replace(hostname=host.removeprefix("www."))
         return RedirectResponse(str(canonical), status_code=301)
@@ -279,7 +279,7 @@ if os.path.exists("cookies.txt"):
     YDL_OPTS_BASE["cookiefile"] = "cookies.txt"
 
 # Apply proxy if configured via environment variable (good for scaling)
-_proxy = os.getenv("DOWNSNAP_PROXY")
+_proxy = os.getenv("REELPANDA_PROXY")
 if _proxy:
     YDL_OPTS_BASE["proxy"] = _proxy
 
@@ -335,6 +335,18 @@ def guess_filename(url: str, content_type: Optional[str]) -> str:
         ext = mimetypes.guess_extension(content_type.split(";")[0].strip()) or ""
         name += ext
     return name or "download"
+
+
+def ensure_media_extension(filename: str, url: str, content_type: str) -> str:
+    """Append the extension advertised by a proxied media response when absent."""
+    if os.path.splitext(filename)[1]:
+        return filename
+    normalized_type = content_type.split(";")[0].strip().lower()
+    content_extension = "" if normalized_type == "application/octet-stream" else (
+        mimetypes.guess_extension(normalized_type) or ""
+    )
+    source_extension = os.path.splitext(urllib.parse.urlsplit(url).path)[1]
+    return f"{filename}{content_extension or source_extension}"
 
 
 def _has_codec(value: Optional[str]) -> bool:
@@ -1334,6 +1346,8 @@ async def download_proxy(
 
         content_type = response.headers.get("content-type", "application/octet-stream")
         dl_filename = filename or guess_filename(media_url, content_type)
+        if filename:
+            dl_filename = ensure_media_extension(dl_filename, media_url, content_type)
 
         async def streamer():
             try:
@@ -1381,7 +1395,7 @@ async def health():
     """Health-check endpoint (also referenced in render.yaml as healthCheckPath)."""
     return {
         "status": "ok",
-        "service": "DownSnap API",
+        "service": "ReelPanda API",
         "last_self_ping": _last_ping.isoformat() + "Z" if _last_ping else None,
     }
 

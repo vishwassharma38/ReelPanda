@@ -1,7 +1,7 @@
 {
-  "name": "ReelPanda – Free Video Downloader",
+  "name": "ReelPanda – Instagram & Twitter/X Downloader",
   "short_name": "ReelPanda",
-  "description": "Download videos from Facebook, Instagram, YouTube, TikTok & 1800+ sites. Free, HD, no watermark.",
+  "description": "Download Instagram Reels, posts and public Stories, plus videos from public X (formerly Twitter) posts. Free online downloader.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f0f13",

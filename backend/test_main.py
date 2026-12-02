@@ -388,6 +388,18 @@ class InstagramDownloadPipelineTests(unittest.TestCase):
         with open(os.path.join(os.path.dirname(__file__), "..", "frontend", "app.js"), encoding="utf-8") as source:
             app_js = source.read()
         self.assertIn("buildInstagramDownloadUrl(sourceUrl, fileName, item.original_index ?? index)", app_js)
+        self.assertIn("`ReelPanda_Video_${index + 1}`", app_js)
+        self.assertIn("if (!isVideo) dlBtn.download = fileName", app_js)
+
+    def test_proxy_video_filename_preserves_response_extension(self):
+        self.assertEqual(
+            main.ensure_media_extension("ReelPanda_Video_2", "https://cdn.example/video?id=1", "video/webm"),
+            "ReelPanda_Video_2.webm",
+        )
+        self.assertEqual(
+            main.ensure_media_extension("ReelPanda_Video_3", "https://cdn.example/video.mp4?token=x", "application/octet-stream"),
+            "ReelPanda_Video_3.mp4",
+        )
 
     @staticmethod
     def _ydl_for(action):

@@ -1,4 +1,4 @@
-# DownSnap Deployment Guide
+# ReelPanda Deployment Guide
 
 To achieve **#1 SEO rankings** and lightning-fast global load times, we highly recommend splitting your deployment into two parts: a **Static Frontend** (Free) and an **API Backend**.
 
@@ -15,13 +15,13 @@ By hosting the frontend on a CDN, your HTML/CSS/JS will load in milliseconds glo
 
 1. Create a free account at [Cloudflare Dashboard](https://dash.cloudflare.com/) and navigate to **Workers & Pages**.
 2. Click **Create Application** -> **Pages** -> **Connect to Git**.
-3. Connect your GitHub repository containing the DownSnap codebase.
+3. Connect your GitHub repository containing the ReelPanda codebase.
 4. **Build Settings:**
    - **Framework preset:** `None`
    - **Build command:** *(leave blank)*
    - **Build output directory:** `frontend`
 5. Click **Save and Deploy**.
-6. Cloudflare will give you a free `*.pages.dev` URL. You can then attach your custom domain (`downsnap.in`) via the Cloudflare dashboard.
+6. Cloudflare will give you a free `*.pages.dev` URL. You can then attach your custom domain (`reelpanda.me`) via the Cloudflare dashboard.
 
 ---
 
@@ -32,9 +32,9 @@ Currently, your frontend likely expects the backend API to be on the same domain
 1. Open `frontend/app.js`.
 2. Locate where the fetch request is made to the backend (e.g., `fetch('/api/download...')`).
 3. Update it to point to your deployed backend URL.
-   - Example: `fetch('https://downsnap-backend.onrender.com/api/download...')`
-4. **CORS:** Ensure your Python backend is configured to allow Cross-Origin Resource Sharing (CORS) from your frontend domain (`https://downsnap.in`).
-   - If using FastAPI, use `CORSMiddleware` and add `https://downsnap.in` to your `allow_origins` list.
+   - Example: `fetch('https://reelpanda-backend.onrender.com/api/download...')`
+4. **CORS:** Ensure your Python backend is configured to allow Cross-Origin Resource Sharing (CORS) from your frontend domain (`https://reelpanda.me`).
+   - If using FastAPI, use `CORSMiddleware` and add `https://reelpanda.me` to your `allow_origins` list.
 
 ---
 
@@ -64,5 +64,5 @@ Your backend (Python + yt-dlp) needs compute power to download and process video
 ---
 
 ## Summary of the Final Architecture
-- `https://downsnap.in` -> Points to **Cloudflare Pages** (Serves `frontend/index.html` instantly).
-- `https://api.downsnap.in` -> Points to your **Backend VPS / Render Server** (Runs `backend/main.py` to fetch videos via `yt-dlp`).
+- `https://reelpanda.me` -> Points to **Cloudflare Pages** (Serves `frontend/index.html` instantly).
+- `https://api.reelpanda.me` -> Points to your **Backend VPS / Render Server** (Runs `backend/main.py` to fetch videos via `yt-dlp`).

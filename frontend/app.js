@@ -1,6 +1,6 @@
 /**
  * ReelPanda – Frontend Application Logic
- * Multi-page architecture: index, downloader, facebook, instagram, youtube, pinterest, tiktok
+ * Multi-page architecture: index, downloader, instagram, twitter
  */
 
 // ═══════════════════════════════════════════════════════
@@ -24,8 +24,8 @@ const state = {
   loading: false,
   results: null,
   theme: "dark",
-  // legacy tab support (index.html old-style, gracefully ignored on new pages)
-  activeTab: PAGE_KEY === "home" ? "any" : PAGE_KEY,
+  // legacy tab support (old-style tab bar, gracefully ignored on current pages)
+  activeTab: PAGE_KEY,
 };
 
 // ═══════════════════════════════════════════════════════
@@ -55,7 +55,7 @@ const dom = {
   errorBoxDirect: $("error-box-direct"),
   errorTextDirect: $("error-text-direct"),
 
-  // Home-page universal input (url-input / fetch-btn)
+  // Home-page downloader input (url-input / fetch-btn)
   urlInput: $("url-input"),
   fetchBtn: $("fetch-btn"),
   fetchIcon: $("fetch-icon"),
@@ -118,17 +118,12 @@ function updateDirectInputPlaceholder() {
   if (!input) return;
   const sel = getSelectedPlatformSubOpt();
   const placeholders = {
-    // Facebook
-    "opt-fb-video": "https://www.facebook.com/watch?v=… or fb.watch/…",
-    "opt-fb-reel": "https://www.facebook.com/reel/123456789",
-    "opt-fb-story": "https://www.facebook.com/stories/…",
     // Instagram
     "opt-ig-reel": "https://www.instagram.com/reel/DCr8uByfeI/",
     "opt-ig-post": "https://www.instagram.com/p/Cx7p8uByfeI/",
     "opt-ig-story": "https://www.instagram.com/stories/username/…",
-    // YouTube
-    "opt-yt-video": "https://www.youtube.com/watch?v=… or youtu.be/…",
-    "opt-yt-shorts": "https://www.youtube.com/shorts/…",
+    // Twitter / X
+    "opt-x-video": "https://x.com/username/status/1234567890",
   };
   if (sel && placeholders[sel]) {
     input.placeholder = placeholders[sel];
@@ -139,13 +134,6 @@ function updateDirectInputPlaceholder() {
 // LEGACY TABS (only used on old index.html if tab-bar exists)
 // ═══════════════════════════════════════════════════════
 const TAB_CONFIG = {
-  facebook: {
-    placeholderHint: "e.g. https://www.facebook.com/watch?v=… or fb.watch/…",
-    subOptions: [
-      { id: "opt-fb-reel", label: "Reel", emoji: "🎥" },
-      { id: "opt-fb-video", label: "Video", emoji: "▶" },
-    ],
-  },
   instagram: {
     placeholderHint: "e.g. https://www.instagram.com/p/… or /reel/…",
     subOptions: [
@@ -153,12 +141,14 @@ const TAB_CONFIG = {
       { id: "opt-ig-reel", label: "Reel", emoji: "🎥" },
     ],
   },
-  any: {
-    placeholderHint:
-      "Any public video URL — YouTube, Pinterest, TikTok, Instagram, Kuaishou…",
+  twitter: {
+    placeholderHint: "e.g. https://x.com/username/status/1234567890",
     subOptions: [],
-    banner:
-      "Universal downloader for YouTube, Pinterest, Instagram, TikTok, Kuaishou & 1800+ sites. Powered by yt-dlp.",
+  },
+  downloader: {
+    placeholderHint:
+      "Paste an Instagram or X public link",
+    subOptions: [],
   },
 };
 
@@ -223,8 +213,7 @@ function updateLegacyPlaceholder() {
   const map = {
     "opt-ig-post": "e.g. https://www.instagram.com/p/Cx7p8uByfeI/",
     "opt-ig-reel": "e.g. https://www.instagram.com/reel/DCr8uByfeI/",
-    "opt-fb-reel": "e.g. https://www.facebook.com/reel/123456789",
-    "opt-fb-video": "e.g. https://www.facebook.com/watch?v=123456789",
+    "opt-x-video": "e.g. https://x.com/username/status/1234567890",
   };
   if (map[sel]) dom.urlInput.placeholder = map[sel];
 }
@@ -232,11 +221,57 @@ function updateLegacyPlaceholder() {
 // ═══════════════════════════════════════════════════════
 // VALIDATION
 // ═══════════════════════════════════════════════════════
+function parseUrlLoose(rawUrl) {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    return new URL(candidate);
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Identify the supported platform from a URL using exact hostname matching.
+ * Returns "instagram", "twitter" (Twitter/X), or null.
+ */
+function detectPlatformFromUrl(rawUrl) {
+  const parsed = parseUrlLoose(rawUrl);
+  if (!parsed) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host === "instagram.com" || host === "www.instagram.com") {
+    return "instagram";
+  }
+  if (/^(?:www\.|m\.|mobile\.)?(?:x|twitter)\.com$/.test(host)) {
+    return "twitter";
+  }
+  return null;
+}
+
 function validateUrl(rawUrl) {
-  if (!rawUrl) return "Please paste a URL first.";
-  if (!rawUrl.match(/^https?:\/\//i) && !rawUrl.includes(".")) {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return "Please paste a URL first.";
+
+  const parsed = parseUrlLoose(trimmed);
+  if (!parsed || !parsed.hostname || !parsed.hostname.includes(".")) {
     return "That doesn't look like a valid URL. Make sure to include the full link.";
   }
+
+  const platform = detectPlatformFromUrl(trimmed);
+  if (!platform) {
+    return "ReelPanda only supports Instagram and Twitter/X links. Paste an instagram.com, x.com, or twitter.com URL.";
+  }
+
+  if (PAGE_KEY === "instagram" && platform !== "instagram") {
+    return "This page downloads Instagram media. Paste an instagram.com link, or use the Twitter/X downloader.";
+  }
+  if (PAGE_KEY === "twitter" && platform !== "twitter") {
+    return "This page downloads Twitter/X media. Paste an x.com or twitter.com link, or use the Instagram downloader.";
+  }
+
   return null;
 }
 
@@ -247,23 +282,27 @@ function validatePlatformUrl(rawUrl) {
   if (!sel) return null;
   const rules = {
     "opt-ig-post": {
-      re: /instagram\.com\/p\//i,
+      re: /^\/(?:p|tv)\/[^/?#]+/i,
       msg: "This doesn't look like an Instagram post. The URL should contain /p/ — e.g. instagram.com/p/XXXXXXX/",
     },
     "opt-ig-reel": {
-      re: /instagram\.com\/reels?\//i,
+      re: /^\/reels?\/[^/?#]+/i,
       msg: "This doesn't look like an Instagram Reel. The URL should contain /reel/ or /reels/ — e.g. instagram.com/reels/XXXXXXX/",
     },
-    "opt-fb-reel": {
-      re: /(facebook\.com\/reel\/|fb\.watch\/)/i,
-      msg: "This doesn't look like a Facebook Reel. The URL should contain /reel/ or be a fb.watch link.",
+    "opt-ig-story": {
+      re: /^\/stories\/[^/?#]+/i,
+      msg: "This doesn't look like an Instagram Story. The URL should contain /stories/ — e.g. instagram.com/stories/username/…",
     },
-    "opt-fb-video": {
-      re: /(facebook\.com\/(watch|video)|fb\.watch\/)/i,
-      msg: "This doesn't look like a Facebook video. Use a facebook.com/watch?v= or fb.watch/ link.",
+    "opt-x-video": {
+      re: /\/status(?:es)?\/\d+/i,
+      msg: "This doesn't look like a post URL. It should contain /status/ — e.g. x.com/username/status/1234567890",
     },
   };
-  if (rules[sel] && !rules[sel].re.test(rawUrl)) return rules[sel].msg;
+  if (rules[sel]) {
+    const parsed = parseUrlLoose(rawUrl);
+    const path = parsed ? parsed.pathname : "";
+    if (!rules[sel].re.test(path)) return rules[sel].msg;
+  }
   return null;
 }
 
@@ -324,13 +363,22 @@ function renderResults(data) {
   if (!dom.mediaFeed) return;
   dom.mediaFeed.innerHTML = "";
 
+  // The backend reports "generic" for X links, so also infer the platform
+  // from the URL the user submitted before assigning a label.
+  const activeInput = getActiveInput();
+  const sourcePlatform = detectPlatformFromUrl(
+    activeInput ? activeInput.value.trim() : "",
+  );
   const labels = {
-    facebook: "Facebook",
     instagram: "Instagram",
-    youtube: "YouTube",
+    twitter: "Twitter/X",
     generic: "Web",
   };
-  const label = labels[data.platform] || "Web";
+  const platformKey =
+    data.platform && data.platform !== "generic" && labels[data.platform]
+      ? data.platform
+      : sourcePlatform || "generic";
+  const label = labels[platformKey] || "Web";
   if (dom.resultsHeading)
     dom.resultsHeading.textContent = data.title
       ? truncate(data.title, 64)
@@ -421,8 +469,9 @@ function buildMediaCard(item, index) {
   const footer = document.createElement("div");
   footer.className = "media-card-footer";
   const dlBtn = document.createElement("a");
-  const ext = isVideo ? ".mp4" : ".jpg";
-  const fileName = `downsnap_${item.type}_${index + 1}${ext}`;
+  const fileName = isVideo
+    ? `ReelPanda_Video_${index + 1}`
+    : `reelpanda_image_${index + 1}.jpg`;
   dlBtn.id = `dl-btn-${index}`;
   const activeInput = getActiveInput();
   const sourceUrl = activeInput ? activeInput.value.trim() : "";
@@ -431,7 +480,9 @@ function buildMediaCard(item, index) {
     : isVideo && item.audio_url
       ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
       : buildProxyUrl(item.url, fileName);
-  dlBtn.download = fileName;
+  // Video routes return their actual extension in Content-Disposition:
+  // Instagram/merge return MP4, while the proxy uses the source content type.
+  if (!isVideo) dlBtn.download = fileName;
   dlBtn.rel = "noopener noreferrer";
   dlBtn.className = `dl-btn${isVideo ? "" : " photo-btn"}`;
   dlBtn.innerHTML = `
@@ -598,105 +649,63 @@ async function handleFetch() {
 // FAQ DATA — categorized by page context
 // ═══════════════════════════════════════════════════════
 const FAQ_ALL = [
-  // Universal / global
+  // Shared homepage / combined downloader
   {
-    tags: ["any", "home"],
-    q: "How do I download any video from any website for free?",
-    a: 'Copy the video URL from any website, paste it into ReelPanda\'s input box, and click "Download Free". ReelPanda supports 1800+ sites including YouTube, Instagram, TikTok, Facebook, Pinterest, Twitter/X, Reddit, Vimeo, and more. Your video will be ready in HD within seconds.',
+    tags: ["home", "downloader"],
+    q: "How do I download videos with ReelPanda?",
+    a: 'Copy the link to a public Instagram or X (Twitter) post, paste it into ReelPanda\'s input box, and click "Download Free". ReelPanda finds the available media and shows each item with its own Download button.',
   },
   {
-    tags: ["any", "home"],
-    q: "What websites does ReelPanda support?",
-    a: "ReelPanda is powered by yt-dlp and supports over 1,800 websites including YouTube, YouTube Shorts, Instagram, Facebook, TikTok, Pinterest, Twitter/X, Reddit, Vimeo, Dailymotion, Twitch, LinkedIn, SoundCloud, Kuaishou, Bilibili, Rumble and many more. Paste any public video URL and ReelPanda will attempt to download it.",
+    tags: ["home", "downloader"],
+    q: "Which platforms does ReelPanda support?",
+    a: "ReelPanda supports Instagram (Reels, posts, carousels, and public Stories) and public Twitter/X posts. Other websites are not supported.",
   },
   {
-    tags: ["any", "home"],
+    tags: ["home", "downloader"],
     q: "Is ReelPanda free to use?",
-    a: "Yes. ReelPanda is 100% free — no hidden costs, no subscriptions, no sign-up required, and no limits on how many videos you can download.",
+    a: "Yes. ReelPanda is free to use — there is no sign-up required and no subscription.",
   },
   {
-    tags: ["any", "home"],
+    tags: ["home", "downloader"],
     q: "Does ReelPanda add watermarks to downloaded videos?",
-    a: "No. ReelPanda never adds watermarks. It streams the original source file directly from the platform's servers — no re-encoding, no compression, no overlays.",
+    a: "ReelPanda does not add its own watermark. It downloads the original source file provided by the platform.",
   },
   {
-    tags: ["any", "home"],
-    q: "What video quality does ReelPanda download?",
-    a: "ReelPanda always selects the highest available quality — typically 720p or 1080p HD. For YouTube, 4K is available where the source provides it. No compression applied.",
+    tags: ["home", "downloader"],
+    q: "What quality does ReelPanda download?",
+    a: "ReelPanda downloads the highest-quality source the platform makes available for a post — typically the original HD file. If a higher-resolution version is not provided by the platform, it cannot be downloaded.",
   },
   {
-    tags: ["any", "home"],
+    tags: ["home", "downloader"],
     q: "Is it safe to use ReelPanda?",
-    a: "Yes. ReelPanda never asks for your social media login credentials. It only fetches publicly accessible URLs. No files are stored on our servers — downloads are streamed directly to your device.",
+    a: "ReelPanda never asks for your social media login credentials. It only fetches publicly accessible links, and downloads are streamed directly to your device.",
   },
   {
-    tags: ["any", "home"],
+    tags: ["home", "downloader"],
     q: "Does ReelPanda work on iPhone and Android?",
     a: "Yes. ReelPanda is fully mobile-responsive. On iPhone/iOS, downloaded files are saved to your Files app or Photos library. On Android, they are saved to your Downloads folder. No app installation required.",
   },
   {
-    tags: ["any", "home"],
-    q: "Can I download TikTok videos without a watermark?",
-    a: "Yes. When downloading TikTok videos through ReelPanda, the source video is fetched directly, which in many cases does not carry the TikTok watermark. Results depend on the TikTok API response at the time of download.",
+    tags: ["home", "downloader"],
+    q: "Do I need an Instagram or X account?",
+    a: "No. ReelPanda works without an Instagram or X login. Only public content can be downloaded.",
   },
   {
-    tags: ["any", "home"],
-    q: "Can I download Reddit videos with audio?",
-    a: "Yes. ReelPanda downloads Reddit videos with their audio track included, merged into a single MP4 file. This is a common issue with other tools that download video and audio separately.",
-  },
-  {
-    tags: ["any", "home"],
+    tags: ["home", "downloader"],
     q: "Does ReelPanda work without a browser extension?",
     a: "Yes. ReelPanda is a web-based tool that works entirely in your browser — no Chrome extension, Firefox add-on, or software installation needed. Just paste the URL and download.",
   },
   {
-    tags: ["any", "home"],
+    tags: ["home", "downloader"],
     q: "Can I convert a video to MP3 with ReelPanda?",
-    a: "ReelPanda downloads the original video file (MP4). To extract audio, download the video then use a free converter like FFmpeg or an online MP3 converter. Some platforms like SoundCloud return audio files directly.",
-  },
-  {
-    tags: ["any", "home"],
-    q: "Can I download Kuaishou (快手) videos?",
-    a: 'Yes. ReelPanda supports Kuaishou video downloads. Copy the Kuaishou video link from the app or website, paste it into ReelPanda, and click "Download Free". Your video will be ready in HD within seconds.',
-  },
-
-  // Facebook-specific
-  {
-    tags: ["facebook"],
-    q: "How do I download a Facebook video for free?",
-    a: 'Go to the Facebook post, click the three-dot menu and choose "Copy link", or copy the URL from your browser. Paste it into ReelPanda and click "Download Free". Your video will be ready in HD within seconds — no login or app required.',
-  },
-  {
-    tags: ["facebook"],
-    q: "Can I download Facebook Reels without a watermark?",
-    a: "Yes. ReelPanda downloads the original source file directly from Facebook's servers — no watermarks are added and no re-encoding is done. What you download is exactly what Facebook serves, in full HD.",
-  },
-  {
-    tags: ["facebook"],
-    q: "How do I save a Facebook Story before it disappears?",
-    a: 'Open the Facebook Story in your browser, copy the URL from the address bar, and paste it into ReelPanda. Click "Download Free" and save the story video or photo to your device in HD instantly.',
-  },
-  {
-    tags: ["facebook"],
-    q: "Does ReelPanda work with fb.watch short links?",
-    a: "Yes. ReelPanda supports both full facebook.com URLs and short fb.watch links. Simply paste either format and it will work correctly.",
-  },
-  {
-    tags: ["facebook"],
-    q: "Can I download videos from Facebook groups or pages?",
-    a: "Yes. Any publicly accessible Facebook video — from personal profiles, groups, pages, or Facebook Watch — can be downloaded using ReelPanda.",
-  },
-  {
-    tags: ["facebook"],
-    q: "Does ReelPanda require my Facebook login?",
-    a: "No. ReelPanda never asks for your Facebook credentials. It only works with publicly accessible content. Private posts require authentication, which ReelPanda does not support.",
+    a: "ReelPanda downloads the original media files from Instagram and X. It does not include an audio converter. To extract audio, save the video and use a separate conversion tool.",
   },
 
   // Instagram-specific
   {
     tags: ["instagram"],
     q: "How do I download Instagram Reels without a watermark?",
-    a: 'Open the Instagram Reel in your browser or tap Share and copy the link. Paste it into ReelPanda and click "Download Free". The Reel is downloaded at full quality with no watermark added.',
+    a: 'Open the Instagram Reel in your browser or tap Share and copy the link. Paste it into ReelPanda and click "Download Free". ReelPanda saves the source video file that Instagram provides, without adding its own watermark.',
   },
   {
     tags: ["instagram"],
@@ -705,13 +714,13 @@ const FAQ_ALL = [
   },
   {
     tags: ["instagram"],
-    q: "Can I download Instagram Stories anonymously?",
-    a: "ReelPanda downloads public Instagram Stories anonymously without notifying the account owner. It only works with public accounts — private stories are not accessible.",
+    q: "Can I download Instagram Stories?",
+    a: "ReelPanda can download media from public Instagram Stories while they are still available. It requires no Instagram login and only works with public accounts — private stories are not accessible.",
   },
   {
     tags: ["instagram"],
     q: "Can I download private Instagram posts?",
-    a: "No. ReelPanda only works with publicly accessible content. Private accounts and posts require authentication which ReelPanda does not support.",
+    a: "No. ReelPanda only works with publicly accessible content. Private accounts and posts require authentication, which ReelPanda does not support.",
   },
   {
     tags: ["instagram"],
@@ -724,80 +733,36 @@ const FAQ_ALL = [
     a: "No. ReelPanda works without any Instagram login. It only accesses publicly available content.",
   },
 
-  // YouTube-specific
+  // Twitter / X-specific
   {
-    tags: ["youtube"],
-    q: "How do I download a YouTube video for free online?",
-    a: 'Paste the YouTube video URL (e.g. youtube.com/watch?v=...) into ReelPanda and click "Download Free". ReelPanda will extract the highest available quality — typically 1080p HD — and let you download it directly to your device. No account, no app, completely free.',
+    tags: ["twitter"],
+    q: "How do I download a video from X (Twitter)?",
+    a: 'Open the post containing the video and copy its link (tap Share → Copy Link in the app, or copy the URL from your browser). Paste the x.com or twitter.com link into ReelPanda and click "Download Free".',
   },
   {
-    tags: ["youtube"],
-    q: "How do I download YouTube Shorts for free?",
-    a: 'Open the YouTube Short in your browser. Copy the URL (it will contain /shorts/ in the address). Paste it into ReelPanda and click "Download Free". The Short will be saved in full HD quality with no watermark.',
+    tags: ["twitter"],
+    q: "Which X links does ReelPanda support?",
+    a: "ReelPanda accepts public post links from x.com and twitter.com, including links that contain /status/. The post must contain media that the platform serves publicly.",
   },
   {
-    tags: ["youtube"],
-    q: "What is the maximum quality ReelPanda downloads from YouTube?",
-    a: "ReelPanda downloads the best quality that includes both video and audio in a single file — typically 720p or 1080p. For some videos 4K may be available, subject to what the source provides.",
+    tags: ["twitter"],
+    q: "Can I download videos from protected or private X accounts?",
+    a: "No. ReelPanda only works with public posts. Protected accounts and posts that require a login are not accessible.",
   },
   {
-    tags: ["youtube"],
-    q: "Does ReelPanda need a YouTube account to download videos?",
-    a: "No. ReelPanda works without any YouTube account or Google login. It only supports publicly accessible YouTube videos — age-gated and private videos are not supported.",
+    tags: ["twitter"],
+    q: "Do I need an X account to use ReelPanda?",
+    a: "No. ReelPanda works without an X (Twitter) login and only accesses public posts.",
   },
   {
-    tags: ["youtube"],
-    q: "Can I download YouTube playlists with ReelPanda?",
-    a: "ReelPanda can process YouTube playlist URLs and will extract the available videos for download. Paste the playlist URL and click Download Free.",
+    tags: ["twitter"],
+    q: "What can I download from X?",
+    a: "ReelPanda can download videos and animated GIFs from public X posts when the platform provides a downloadable source file.",
   },
   {
-    tags: ["youtube"],
-    q: "Does ReelPanda work as a YouTube to MP4 converter?",
-    a: "Yes. ReelPanda downloads YouTube videos as MP4 files — the most widely compatible video format. Simply paste the YouTube URL and click Download Free to get your MP4.",
-  },
-
-  // Pinterest-specific
-  {
-    tags: ["pinterest"],
-    q: "Can I download Pinterest videos?",
-    a: 'Yes. ReelPanda supports downloading Pinterest videos and video pins. Open the Pinterest video in your browser, copy the URL (e.g. pinterest.com/pin/…), paste it into ReelPanda, and click "Download Free". The video will be saved in HD with no watermark.',
-  },
-  {
-    tags: ["pinterest"],
-    q: "How do I save a Pinterest video to my phone?",
-    a: 'Open the Pinterest video pin in your mobile browser, copy the URL from the address bar, and paste it into downsnap.in/pinterest.html. Tap "Download Free" — the video will save directly to your Camera Roll (iPhone) or Downloads folder (Android) without any app.',
-  },
-  {
-    tags: ["pinterest"],
-    q: "Do I need a Pinterest account to download pins?",
-    a: "No. ReelPanda downloads public Pinterest videos without requiring any Pinterest login or account.",
-  },
-  {
-    tags: ["pinterest"],
-    q: "Can I download Pinterest idea pins?",
-    a: "ReelPanda can download publicly accessible Pinterest video pins and idea pins that contain video content. Static image-only pins will download as images.",
-  },
-
-  // TikTok-specific
-  {
-    tags: ["tiktok"],
-    q: "How do I download TikTok videos without watermark?",
-    a: "Copy the TikTok video URL (from the app tap Share → Copy Link, or copy from your browser). Paste it into ReelPanda and click Download Free. The video is fetched directly from TikTok's servers — in many cases without the TikTok watermark.",
-  },
-  {
-    tags: ["tiktok"],
-    q: "Does ReelPanda require a TikTok account?",
-    a: "No. ReelPanda works without any TikTok login. It only works with publicly accessible TikTok videos — private accounts and videos require authentication which ReelPanda does not support.",
-  },
-  {
-    tags: ["tiktok"],
-    q: "Can I download TikTok videos on iPhone?",
-    a: "Yes. Open ReelPanda in Safari on your iPhone, paste the TikTok URL, and tap Download Free. The video will save to your Photos or Files app. No TikTok app needed.",
-  },
-  {
-    tags: ["tiktok"],
-    q: "Does ReelPanda work with vm.tiktok.com short links?",
-    a: "Yes. ReelPanda supports both full tiktok.com URLs and short vm.tiktok.com links. Just paste either format and click Download Free.",
+    tags: ["twitter"],
+    q: "Does ReelPanda work for X on mobile?",
+    a: "Yes. ReelPanda works in mobile browsers on iPhone and Android. Paste the post link and download the video directly — no app required.",
   },
 ];
 
@@ -828,7 +793,7 @@ function renderFAQ() {
 // ═══════════════════════════════════════════════════════
 function applyTheme(theme) {
   state.theme = theme;
-  localStorage.setItem("downsnap-theme", theme);
+  localStorage.setItem("reelpanda-theme", theme);
   dom.html.setAttribute("data-theme", theme);
   if (dom.iconSun && dom.iconMoon) {
     if (theme === "dark") {
@@ -842,7 +807,7 @@ function applyTheme(theme) {
 }
 
 function initTheme() {
-  const saved = localStorage.getItem("downsnap-theme");
+  const saved = localStorage.getItem("reelpanda-theme");
   const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   applyTheme(saved || (prefersDark ? "dark" : "light"));
 }
@@ -855,7 +820,7 @@ if (dom.themeToggle) {
 window
   .matchMedia("(prefers-color-scheme: dark)")
   .addEventListener("change", (e) => {
-    if (!localStorage.getItem("downsnap-theme"))
+    if (!localStorage.getItem("reelpanda-theme"))
       applyTheme(e.matches ? "dark" : "light");
   });
 
@@ -924,11 +889,10 @@ dom.tabButtons.forEach((btn) => {
   // Legacy tabs init (index.html with tab-bar, ignored on new pages)
   if (dom.tabButtons.length > 0 && dom.subOptions) {
     const pageMap = {
-      "youtube-downloader": "any",
-      "instagram-downloader": "instagram",
-      "online-video-downloader": "any",
-      "facebook-video-downloader": "facebook",
-      "pinterest-video-downloader": "any",
+      instagram: "instagram",
+      twitter: "twitter",
+      downloader: "downloader",
+      "online-video-downloader": "downloader",
     };
     const bodyPage = document.body.getAttribute("data-page");
     const defaultTab = pageMap[bodyPage] || state.activeTab;
@@ -947,7 +911,7 @@ dom.tabButtons.forEach((btn) => {
 // 10. Legal Banner
 // ═══════════════════════════════════════════════════════
 function initLegalBanner() {
-  if (localStorage.getItem("downsnap_terms_accepted") === "true") {
+  if (localStorage.getItem("reelpanda_terms_accepted") === "true") {
     return; // Already accepted
   }
 
@@ -970,7 +934,7 @@ function initLegalBanner() {
   }, 500);
 
   document.getElementById("legal-accept-btn").addEventListener("click", () => {
-    localStorage.setItem("downsnap_terms_accepted", "true");
+    localStorage.setItem("reelpanda_terms_accepted", "true");
     banner.classList.remove("show");
     setTimeout(() => {
       banner.remove();

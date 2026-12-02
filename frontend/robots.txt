@@ -6,4 +6,4 @@ Disallow: /docs
 Disallow: /redoc
 Disallow: /openapi.json
 
-Sitemap: https://downsnap.in/sitemap.xml
+Sitemap: https://reelpanda.me/sitemap.xml

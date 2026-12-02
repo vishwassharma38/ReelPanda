@@ -909,7 +909,7 @@ class RedditJSONScraper(BaseScraper):
 
         try:
             headers = {
-                "User-Agent": "Mozilla/5.0 (compatible; DownSnap/1.0)",
+                "User-Agent": "Mozilla/5.0 (compatible; ReelPanda/1.0)",
                 "Accept": "application/json",
             }
             async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
