@@ -451,13 +451,6 @@ function buildMediaCard(item, index) {
     source.type = item.processed_video_type || "video/mp4";
     video.appendChild(source);
     preview.appendChild(video);
-    if (item.audio_unavailable === true) {
-      const warning = document.createElement("p");
-      warning.className = "instagram-audio-warning";
-      warning.textContent =
-        "Instagram did not provide an audio track for this video. The available source may be silent";
-      preview.appendChild(warning);
-    }
   } else {
     const img = document.createElement("img");
     img.src = buildProxyUrl(item.url);
@@ -473,6 +466,14 @@ function buildMediaCard(item, index) {
     preview.appendChild(img);
   }
   card.appendChild(preview);
+
+  if (isVideo && item.audio_unavailable === true) {
+    const warning = document.createElement("p");
+    warning.className = "instagram-audio-warning";
+    warning.textContent =
+      "Instagram did not provide an audio track for this video. The available source may be silent";
+    card.appendChild(warning);
+  }
 
   // Footer / Download
   const footer = document.createElement("div");
