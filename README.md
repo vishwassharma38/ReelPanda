@@ -233,9 +233,7 @@ Supports HTTP **Range** requests — video scrubbing works natively in the brows
 
 Instagram video posts (`/p/`), Reels (`/reel/` and `/reels/`), and legacy IGTV (`/tv/`) links use yt-dlp's full download pipeline rather than proxying the initial metadata URL.
 
-The endpoint tries IPv4 first, retries with the default network route, lets yt-dlp/FFmpeg select and merge the available formats, and uses FFprobe to verify that the finished file actually contains an audio stream.
-
-It returns an explicit error instead of silently serving a video-only MP4 when Instagram does not expose audio.
+The endpoint tries IPv4 first, retries with the default network route, lets yt-dlp/FFmpeg select and merge the available formats, and uses FFprobe to verify the finished file's video and audio streams. A usable video-only result is returned as a fallback with `X-ReelPanda-Audio-Available: false`; the frontend uses that result to show the missing-audio notice. Retrieval or processing failures still return an error.
 
 | Parameter    | Type     | Required | Description                                  |
 | ------------ | -------- | -------- | -------------------------------------------- |

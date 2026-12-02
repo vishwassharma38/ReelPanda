@@ -743,6 +743,7 @@ strong { color: var(--text-primary); font-weight: 600; }
   min-height: 200px;
   max-height: 480px;
   overflow: hidden;
+  flex-direction: column;
 }
 .media-preview video,
 .media-preview img {
@@ -752,6 +753,13 @@ strong { color: var(--text-primary); font-weight: 600; }
   display: block;
 }
 .media-preview video { border-radius: 0; }
+.instagram-audio-warning {
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
 
 .media-card-footer {
   padding: 12px 14px;

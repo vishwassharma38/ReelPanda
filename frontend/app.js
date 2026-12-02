@@ -452,6 +452,12 @@ function buildMediaCard(item, index) {
     source.type = item.processed_video_type || "video/mp4";
     video.appendChild(source);
     preview.appendChild(video);
+    if (item.audio_unavailable === true) {
+      const warning = document.createElement("p");
+      warning.className = "instagram-audio-warning";
+      warning.textContent = "Instagram did not provide an audio track for this video. The available source may be silent, or Instagram may be restricting audio metadata for this request. Try again later.";
+      preview.appendChild(warning);
+    }
   } else {
     const img = document.createElement("img");
     img.src = buildProxyUrl(item.url);
@@ -581,6 +587,7 @@ async function processInstagramVideos(data, sourceUrl) {
     }
     item.processed_video_url = URL.createObjectURL(blob);
     item.processed_video_type = blob.type || "video/mp4";
+    item.audio_unavailable = response.headers.get("X-ReelPanda-Audio-Available") === "false";
     state.processedMediaUrls.push(item.processed_video_url);
   }
 }

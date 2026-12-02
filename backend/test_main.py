@@ -357,6 +357,7 @@ class InstagramDownloadPipelineTests(unittest.TestCase):
         self.assertEqual(opts[0]["playlist_items"], "1")
         self.assertEqual(opts[0].get("impersonate"), main.YDL_OPTS_BASE.get("impersonate"))
         self.assertEqual(opts[0].get("source_address"), "0.0.0.0")
+        self.assertEqual(response.headers["X-ReelPanda-Audio-Available"], "true")
         self.assertTrue(os.path.exists(root))
         asyncio.run(response.background())
         self.assertFalse(os.path.exists(root))
@@ -434,6 +435,7 @@ class InstagramDownloadPipelineTests(unittest.TestCase):
         root, opts, response = self.run_download(["valid", "valid"], [video_only_probe])
         self.assertEqual(len(opts), 1)
         self.assertTrue(os.path.isfile(response.path))
+        self.assertEqual(response.headers["X-ReelPanda-Audio-Available"], "false")
         asyncio.run(response.background())
         self.assertFalse(os.path.exists(root))
 

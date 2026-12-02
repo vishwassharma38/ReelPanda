@@ -106,6 +106,7 @@ app.add_middleware(
     allow_credentials=_raw_origins.strip() != "*",
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-ReelPanda-Audio-Available"],
 )
 
 
@@ -1052,7 +1053,7 @@ async def download_instagram(
             ],
         }
 
-    def download_attempt(download_dir: str, source_address: Optional[str]) -> tuple[Optional[str], str]:
+    def download_attempt(download_dir: str, source_address: Optional[str]) -> tuple[Optional[str], bool | str]:
         os.makedirs(download_dir, exist_ok=True)
         opts = dict(YDL_OPTS_BASE)
         opts["extractor_args"] = {
@@ -1120,13 +1121,13 @@ async def download_instagram(
         for video_path in candidates:
             has_video, has_audio, probe_error = probe_media(video_path, ffprobe)
             if has_video and has_audio:
-                return video_path, ""
+                return video_path, True
             if has_video and video_only_path is None:
                 video_only_path = video_path
             if probe_error:
                 last_probe_error = probe_error
         if video_only_path:
-            return video_only_path, ""
+            return video_only_path, False
         return None, last_probe_error or extraction_error or "Downloaded media does not contain a usable video stream"
 
     try:
@@ -1138,17 +1139,19 @@ async def download_instagram(
         ]
         last_reason = ""
         verified_path: Optional[str] = None
+        has_audio = False
 
         for source_address, attempt_dir in attempts:
-            path, reason = await asyncio.to_thread(download_attempt, attempt_dir, source_address)
+            path, result = await asyncio.to_thread(download_attempt, attempt_dir, source_address)
             if path:
                 verified_path = path
+                has_audio = result
                 break
-            last_reason = reason
+            last_reason = result
             logger.warning(
                 "[instagram-download] Attempt using %s did not produce verified audio/video: %s",
                 source_address or "default route",
-                reason,
+                last_reason,
             )
 
         if not verified_path:
@@ -1162,6 +1165,7 @@ async def download_instagram(
             verified_path,
             media_type=mimetypes.guess_type(verified_path)[0] or "video/mp4",
             filename=output_name,
+            headers={"X-ReelPanda-Audio-Available": "true" if has_audio else "false"},
             background=BackgroundTask(shutil.rmtree, temp_root, ignore_errors=True),
         )
 
