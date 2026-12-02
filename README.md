@@ -1,12 +1,14 @@
-<div align="center">
+ <div align="center">
 
-# ReelPanda 🎬
+# ReelPanda 🐼
 
-**Free HD video & photo downloader for Facebook, Instagram, YouTube, TikTok and 1800+ sites.**  
-No watermark · No login · No app · Instant downloads.
+**Free Instagram & Twitter/X video and photo downloader.**
+
+Download publicly accessible Reels, videos, photos and carousels.  
+No watermark · No login · No app · Free downloads.
 
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![yt-dlp](https://img.shields.io/badge/yt--dlp-2026.3+-FF0000?style=flat-square&logo=youtube&logoColor=white)](https://github.com/yt-dlp/yt-dlp)
+[![yt-dlp](https://img.shields.io/badge/yt--dlp-2026.3+-FF0000?style=flat-square)](https://github.com/yt-dlp/yt-dlp)
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 [![Deploy to Render](https://img.shields.io/badge/Deploy%20to-Render-46E3B7?style=flat-square&logo=render&logoColor=white)](https://render.com)
@@ -17,39 +19,44 @@ No watermark · No login · No app · Instant downloads.
 
 ## What is ReelPanda?
 
-ReelPanda is a self-hosted, open-source media downloader with a clean web interface. It extracts and proxies media directly from source platforms. Separate audio/video streams are temporarily staged for FFmpeg merging, then removed after the download response; ReelPanda does not retain a media library.
+ReelPanda is a self-hosted, open-source media downloader with a clean web interface, exclusively focused on **Instagram and Twitter/X**.
 
-**Powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp)** — the industry-standard extraction engine with support for **1800+ websites**.
+It extracts and proxies publicly accessible media directly from supported source platforms. Separate audio/video streams are temporarily staged for FFmpeg merging, then removed after the download response. ReelPanda does not maintain a permanent media library.
+
+**Powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp)** for compatible media extraction, alongside platform-specific extraction mechanisms.
+
+ReelPanda's product scope is intentionally limited to Instagram and Twitter/X, regardless of the broader platform compatibility offered by its underlying dependencies.
 
 ---
 
 ## Features
 
-- ✅ **Facebook** — videos, reels, stories, live replays, group posts, `fb.watch` links
-- ✅ **Instagram** — reels, stories, photos, carousels (all slides), IGTV
-- ✅ **YouTube** — videos, shorts (playlists supported)
-- ✅ **TikTok, Twitter/X, Vimeo, Reddit, Dailymotion, Twitch, Pinterest** and 1800+ more
-- ✅ Always picks the **highest quality** format (720p / 1080p / 4K)
-- ✅ **Hydra fallback** — multiple scraper engines for Instagram when yt-dlp is blocked
-- ✅ **Streaming proxy** — progressive files stream directly; separate audio/video tracks are temporarily staged and deleted after merging
-- ✅ HTTP Range support — video player scrubbing works correctly
-- ✅ Clean, user-friendly error messages — no dev jargon exposed to users
-- ✅ Dark / light theme with system preference detection
-- ✅ Fully responsive — works on iPhone, Android, desktop
-- ✅ SEO-optimised frontend (JSON-LD, Open Graph, semantic HTML5)
+- ✅ **Instagram** — Reels, videos, photos, posts and carousels (individual slide extraction).
+- ✅ **Twitter/X** — Public videos and GIF media from supported posts.
+- ✅ **High-quality downloads** — Selects the highest compatible quality available from the source.
+- ✅ **Hydra fallback** — Multiple scraper engines for Instagram when yt-dlp is blocked.
+- ✅ **Streaming proxy** — Progressive files stream directly; separate audio/video tracks are temporarily staged and deleted after merging.
+- ✅ **HTTP Range support** — Video player scrubbing works correctly.
+- ✅ **Clean error messages** — No unnecessary developer jargon exposed to users.
+- ✅ **Dark / light theme** — Includes system preference detection.
+- ✅ **Fully responsive** — Works on iPhone, Android and desktop.
+- ✅ **SEO-optimized frontend** — JSON-LD, Open Graph and semantic HTML5.
+
+**Content limitations:** Private, restricted, age-gated, DRM-protected and otherwise inaccessible media cannot be guaranteed. Instagram Stories are not guaranteed where authenticated access is required.
 
 ---
 
 ## Project Structure
 
-```
+```text
 ReelPanda/
 ├── backend/
-│   ├── main.py          # FastAPI app — yt-dlp extraction + streaming proxy
+│   ├── main.py          # FastAPI app — media extraction + streaming proxy
 │   ├── scrapers.py      # Hydra fallback scraper network (Cobalt, SnapInsta)
 │   └── requirements.txt
 ├── frontend/
-│   ├── index.html       # Single-page app (SEO, JSON-LD, Open Graph)
+│   ├── index.html       # Homepage (SEO, JSON-LD, Open Graph)
+│   ├── instagram.html   # Instagram downloader
 │   ├── style.css        # Vanilla CSS design system — dark/light themes
 │   └── app.js           # State machine, fetch logic, media renderer
 ├── render.yaml          # One-click Render.com deployment blueprint
@@ -64,7 +71,7 @@ ReelPanda/
 
 - Python **3.11+**
 - `pip`
-- FFmpeg available on your system PATH (required only when a source provides separate audio and video streams)
+- FFmpeg available on your system PATH (required only when a source provides separate audio and video streams).
 
 ### 1 · Run the backend
 
@@ -87,7 +94,7 @@ FFmpeg merges separate video and audio tracks into a single MP4. ReelPanda binds
 
 | Endpoint                  | Method | Description                                                                     |
 | ------------------------- | ------ | ------------------------------------------------------------------------------- |
-| `/api/fetch-info`         | `POST` | Extract media metadata from a URL                                               |
+| `/api/fetch-info`         | `POST` | Extract media metadata from a supported Instagram or Twitter/X URL              |
 | `/api/download-proxy`     | `GET`  | Stream a progressive media file to the client                                   |
 | `/api/download-merge`     | `GET`  | Merge separate video/audio streams into an MP4 download                         |
 | `/api/download-instagram` | `GET`  | Download an individual Instagram Reel through yt-dlp and verify its audio track |
@@ -112,22 +119,22 @@ python -m http.server 3000
 
 ### Render.com — Recommended ✅
 
-Render is the best free option for ReelPanda. Unlike Vercel (serverless-only), Render runs FastAPI as a persistent process, which is required for yt-dlp and streaming downloads to work correctly.
+Render is a suitable option for ReelPanda. Unlike Vercel's serverless-only execution model, Render runs FastAPI as a persistent process, which is useful for yt-dlp and streaming downloads.
 
 **Free tier:** 750 hours/month — enough to run one instance 24/7.  
-**Cold start:** ~30 seconds after 15 minutes of inactivity on the free plan.
+**Cold start:** Approximately 30 seconds after 15 minutes of inactivity on the free plan.
 
 #### Option A — One-click via Blueprint (easiest)
 
-1. Push this repo to GitHub
-2. Go to [render.com](https://render.com) → **New → Blueprint**
-3. Connect your repo — Render reads `render.yaml` and configures everything automatically
+1. Push this repo to GitHub.
+2. Go to [render.com](https://render.com) → **New → Blueprint**.
+3. Connect your repo — Render reads `render.yaml` and configures everything automatically.
 4. Click **Deploy** ✅
 
 #### Option B — Manual setup
 
-1. Go to [render.com](https://render.com) → **New → Web Service**
-2. Connect your GitHub repo
+1. Go to [render.com](https://render.com) → **New → Web Service**.
+2. Connect your GitHub repository.
 3. Set the following:
 
 | Setting            | Value                                          |
@@ -144,7 +151,7 @@ Render is the best free option for ReelPanda. Unlike Vercel (serverless-only), R
 | `REELPANDA_PROXY` | Proxy URL for yt-dlp (e.g. `http://user:pass@host:port`) |
 | `ALLOWED_ORIGINS` | CORS origin whitelist. Leave `*` for public use.         |
 
-5. Click **Create Web Service** — your app is live in ~2 minutes ✅
+5. Click **Create Web Service** — your app is live in approximately two minutes.
 
 > The FastAPI backend automatically serves the `frontend/` folder as static files, so **one service hosts both the API and the UI**.
 
@@ -154,12 +161,14 @@ Render is the best free option for ReelPanda. Unlike Vercel (serverless-only), R
 
 ### `POST /api/fetch-info`
 
-Extracts all downloadable media from a public URL.
+Extracts downloadable media information from a supported public Instagram or Twitter/X URL.
 
 **Request:**
 
 ```json
-{ "url": "https://www.instagram.com/p/ABC123/" }
+{
+  "url": "https://www.instagram.com/p/ABC123/"
+}
 ```
 
 **Response:**
@@ -195,16 +204,16 @@ Extracts all downloadable media from a public URL.
 
 **Error codes:**
 
-| Code  | Meaning                                                      |
-| ----- | ------------------------------------------------------------ |
-| `400` | Bad URL or unsupported site                                  |
-| `403` | Private, age-restricted, DRM-protected, or paywalled content |
-| `404` | Post deleted or not found                                    |
-| `410` | Content removed (copyright / policy)                         |
-| `422` | Extraction failed                                            |
-| `429` | Rate limited by the source platform                          |
-| `451` | Geo-restricted content                                       |
-| `503` | Network error or temporary block                             |
+| Code  | Meaning                                                    |
+| ----- | ---------------------------------------------------------- |
+| `400` | Bad URL or unsupported platform                            |
+| `403` | Private, restricted, DRM-protected or inaccessible content |
+| `404` | Post deleted or not found                                  |
+| `410` | Content removed (copyright / policy)                       |
+| `422` | Extraction failed                                          |
+| `429` | Rate limited by the source platform                        |
+| `451` | Geo-restricted content                                     |
+| `503` | Network error or temporary block                           |
 
 ---
 
@@ -222,7 +231,11 @@ Supports HTTP **Range** requests — video scrubbing works natively in the brows
 
 ### `GET /api/download-instagram`
 
-Instagram video posts (`/p/`), Reels (`/reel/` and `/reels/`), and legacy IGTV (`/tv/`) links use yt-dlp's full download pipeline rather than proxying the initial metadata URL. The endpoint tries IPv4 first, retries with the default network route, lets yt-dlp/FFmpeg select and merge the available formats, and uses FFprobe to verify that the finished file actually contains an audio stream. It returns an explicit error instead of silently serving a video-only MP4 when Instagram does not expose audio.
+Instagram video posts (`/p/`), Reels (`/reel/` and `/reels/`), and legacy IGTV (`/tv/`) links use yt-dlp's full download pipeline rather than proxying the initial metadata URL.
+
+The endpoint tries IPv4 first, retries with the default network route, lets yt-dlp/FFmpeg select and merge the available formats, and uses FFprobe to verify that the finished file actually contains an audio stream.
+
+It returns an explicit error instead of silently serving a video-only MP4 when Instagram does not expose audio.
 
 | Parameter    | Type     | Required | Description                                  |
 | ------------ | -------- | -------- | -------------------------------------------- |
@@ -231,7 +244,9 @@ Instagram video posts (`/p/`), Reels (`/reel/` and `/reels/`), and legacy IGTV (
 
 ### `GET /api/download-merge`
 
-Used when extraction finds separate video-only and audio-only streams. FFmpeg reads both remote streams, muxes them into one MP4, and stages only the completed output temporarily. ReelPanda deletes that output after the response. Progressive files that already contain audio continue to use `/api/download-proxy`.
+Used when extraction finds separate video-only and audio-only streams. FFmpeg reads both remote streams, muxes them into one MP4, and stages only the completed output temporarily. ReelPanda deletes that output after the response.
+
+Progressive files that already contain audio continue to use `/api/download-proxy`.
 
 | Parameter    | Type     | Required | Description                                    |
 | ------------ | -------- | -------- | ---------------------------------------------- |
@@ -246,20 +261,18 @@ The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be a
 
 ## Supported Platforms
 
-| Platform         | Videos        | Photos | Carousels | Stories | Reels     |
-| ---------------- | ------------- | ------ | --------- | ------- | --------- |
-| Facebook         | ✅            | —      | —         | ✅      | ✅        |
-| Instagram        | ✅            | ✅     | ✅        | ✅      | ✅        |
-| YouTube          | ✅            | —      | —         | —       | ✅ Shorts |
-| TikTok           | ✅            | —      | —         | —       | —         |
-| Twitter / X      | ✅            | —      | —         | —       | —         |
-| Vimeo            | ✅            | —      | —         | —       | —         |
-| Reddit           | ✅            | —      | —         | —       | —         |
-| Dailymotion      | ✅            | —      | —         | —       | —         |
-| Twitch           | ✅ Clips/VODs | —      | —         | —       | —         |
-| **1800+ others** | ✅ via yt-dlp |        |           |         |           |
+ReelPanda is intentionally focused on two platforms.
 
-> Only **public** content is supported. Private, age-gated, DRM-protected, or paywalled content cannot be downloaded.
+| Platform        | Videos | Photos | Carousels | Stories   | Reels |
+| --------------- | ------ | ------ | --------- | --------- | ----- |
+| **Instagram**   | ✅     | ✅     | ✅        | Limited\* | ✅    |
+| **Twitter / X** | ✅     | —      | —         | —         | —     |
+
+\* Instagram Story downloads depend on public accessibility and the available extraction mechanism. Stories requiring authenticated access are not guaranteed.
+
+> Only publicly accessible content is intended to be supported. Private, age-gated, DRM-protected or paywalled content cannot be guaranteed.
+
+URLs from platforms outside Instagram and Twitter/X are outside ReelPanda's supported scope.
 
 ---
 
@@ -270,7 +283,7 @@ The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be a
 | `REELPANDA_PROXY` | _(unset)_ | HTTP/SOCKS proxy passed to yt-dlp            |
 | `ALLOWED_ORIGINS` | `*`       | Comma-separated CORS origins, or `*` for all |
 
-**Cookie support:** Place a `cookies.txt` (Netscape format) inside `backend/` to bypass age restrictions or bot detection. yt-dlp picks it up automatically.
+**Cookie support:** A `cookies.txt` file in Netscape format can be placed inside `backend/` when required for supported extraction workflows. Cookie support does not imply that private or restricted content is supported. Handle authentication cookies securely and never expose them publicly.
 
 ---
 
@@ -283,7 +296,7 @@ The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be a
 | HTTP client | [httpx](https://www.python-httpx.org) (async, streaming)                     |
 | Frontend    | Vanilla HTML + CSS + JavaScript (no framework, no build step)                |
 | Fonts       | [Geist](https://vercel.com/font) via Google Fonts                            |
-| Deployment  | [Render.com](https://render.com) (free tier)                                 |
+| Deployment  | [Render.com](https://render.com)                                             |
 
 ---
 
@@ -294,5 +307,5 @@ The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be a
 ---
 
 <div align="center">
-  Built with ❤️ · Powered by <code>yt-dlp</code> + FastAPI
+  Built with ❤️ · by G's Bro
 </div>
