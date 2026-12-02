@@ -942,7 +942,7 @@ async def download_instagram(
     Download an Instagram video post, Reel, or IGTV item through yt-dlp instead
     of proxying the initial metadata URL. yt-dlp selects available video/audio
     tracks and invokes FFmpeg when required. FFprobe verifies that the result
-    contains both video and audio before the file is returned. media_index selects a carousel
+    contains a playable video and retains audio when available. media_index selects a carousel
     item using yt-dlp's one-based playlist_items option.
     """
     try:
@@ -993,9 +993,9 @@ async def download_instagram(
         # postprocessed filepath before any intermediate stream files.
         return list(dict.fromkeys(candidates))
 
-    def probe_media(path: str, ffprobe: str) -> tuple[bool, str]:
+    def probe_media(path: str, ffprobe: str) -> tuple[bool, bool, str]:
         if not os.path.isfile(path) or os.path.getsize(path) <= 0:
-            return False, "Downloaded media is missing or empty"
+            return False, False, "Downloaded media is missing or empty"
         try:
             probe = subprocess.run(
                 [
@@ -1011,22 +1011,22 @@ async def download_instagram(
                 check=False,
             )
             if probe.returncode != 0:
-                return False, (probe.stderr or "FFprobe could not inspect the downloaded media")[-1000:]
+                return False, False, (probe.stderr or "FFprobe could not inspect the downloaded media")[-1000:]
             try:
                 result = json.loads(probe.stdout or "")
                 streams = result.get("streams") if isinstance(result, dict) else None
                 if not isinstance(streams, list):
-                    return False, "FFprobe returned malformed stream data"
+                    return False, False, "FFprobe returned malformed stream data"
                 stream_types = {
                     stream.get("codec_type") for stream in streams if isinstance(stream, dict)
                 }
-                if {"video", "audio"}.issubset(stream_types):
-                    return True, ""
-                return False, "Downloaded media must contain both video and audio streams"
+                if "video" in stream_types:
+                    return True, "audio" in stream_types, ""
+                return False, False, "Downloaded media does not contain a video stream"
             except (TypeError, ValueError):
-                return False, "FFprobe returned malformed stream data"
+                return False, False, "FFprobe returned malformed stream data"
         except subprocess.TimeoutExpired:
-            return False, "FFprobe timed out while checking the downloaded media"
+            return False, False, "FFprobe timed out while checking the downloaded media"
 
     def describe_formats(info: dict) -> dict:
         def summarize(fmt: dict) -> dict:
@@ -1072,7 +1072,9 @@ async def download_instagram(
             "playlist_items": str(media_index + 1),
             # Prefer separately identified video + audio. Fall back to a
             # single combined format only when yt-dlp cannot form that pair.
-            "format": "bv+ba/b",
+            # Prefer a separate A/V pair, then a muxed file, then a video-only
+            # stream so Instagram audio omissions do not abort video retrieval.
+            "format": "bv+ba/b/bv",
             "merge_output_format": "mp4",
             "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
             "writethumbnail": False,
@@ -1091,6 +1093,8 @@ async def download_instagram(
         if source_address:
             opts["source_address"] = source_address
 
+        extraction_error = ""
+        info = {}
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(normalized_url, download=True) or {}
@@ -1100,30 +1104,34 @@ async def download_instagram(
                 describe_formats(info),
             )
 
-            candidates = find_downloaded_videos(download_dir, info)
-            if not candidates:
-                return None, "yt-dlp finished without producing a video file"
-
-            last_probe_error = ""
-            for video_path in candidates:
-                is_complete_media, probe_error = probe_media(video_path, ffprobe)
-                if is_complete_media:
-                    return video_path, ""
-                if probe_error:
-                    last_probe_error = probe_error
-
-            if last_probe_error:
-                return None, last_probe_error
-            return None, "yt-dlp produced media files, but none contained both video and audio streams"
         except yt_dlp.utils.DownloadError as exc:
-            return None, str(exc)[-1500:]
+            # A failed audio download or merge can leave a usable video-only
+            # file behind. Inspect it before deciding the attempt failed.
+            extraction_error = str(exc)[-1500:]
         except subprocess.TimeoutExpired:
-            return None, "FFprobe timed out while checking the downloaded video"
+            extraction_error = "FFprobe timed out while checking the downloaded video"
+
+        candidates = find_downloaded_videos(download_dir, info)
+        if not candidates:
+            return None, extraction_error or "yt-dlp finished without producing a video file"
+
+        video_only_path = None
+        last_probe_error = ""
+        for video_path in candidates:
+            has_video, has_audio, probe_error = probe_media(video_path, ffprobe)
+            if has_video and has_audio:
+                return video_path, ""
+            if has_video and video_only_path is None:
+                video_only_path = video_path
+            if probe_error:
+                last_probe_error = probe_error
+        if video_only_path:
+            return video_only_path, ""
+        return None, last_probe_error or extraction_error or "Downloaded media does not contain a usable video stream"
 
     try:
-        # Try IPv4 first because Instagram has been observed to omit DASH audio
-        # on some IPv6 routes. If that fails or returns a silent asset, retry
-        # once using the host's default address selection.
+        # Retry retrieval failures once. A verified video-only result succeeds
+        # immediately, so missing audio never triggers another extraction.
         attempts = [
             ("0.0.0.0", os.path.join(temp_root, "ipv4")),
             (None, os.path.join(temp_root, "default-route")),
@@ -1147,12 +1155,12 @@ async def download_instagram(
             logger.warning("[instagram-download] No audio/video file found for %s (media_index=%d)", normalized_url, media_index)
             raise HTTPException(
                 status_code=422,
-                detail="Instagram did not provide an audio track for this video. The available source may be silent or Instagram may be restricting audio metadata for this request. Try again later.",
+                detail=last_reason or "Instagram could not retrieve a usable video. Please try again later.",
             )
 
         return FileResponse(
             verified_path,
-            media_type="video/mp4",
+            media_type=mimetypes.guess_type(verified_path)[0] or "video/mp4",
             filename=output_name,
             background=BackgroundTask(shutil.rmtree, temp_root, ignore_errors=True),
         )

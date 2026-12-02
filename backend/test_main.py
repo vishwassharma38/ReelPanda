@@ -324,6 +324,8 @@ class InstagramDownloadPipelineTests(unittest.TestCase):
                     return {"filepath": target}
                 with open(target, "wb") as output:
                     output.write(b"media" if action != "empty" else b"")
+                if action == "merge_failure":
+                    raise yt_dlp.utils.DownloadError("audio merge failed")
                 # Return metadata for the selected entry, like yt-dlp does.
                 return {"filepath": target, "requested_downloads": [{"format_id": "v+bestaudio"}]}
 
@@ -350,7 +352,7 @@ class InstagramDownloadPipelineTests(unittest.TestCase):
     def test_valid_output_is_returned_and_response_completion_cleans_temp_tree(self):
         root, opts, response = self.run_download(["valid"])
         self.assertTrue(os.path.isfile(response.path))
-        self.assertEqual(opts[0]["format"], "bv+ba/b")
+        self.assertEqual(opts[0]["format"], "bv+ba/b/bv")
         self.assertEqual(opts[0]["merge_output_format"], "mp4")
         self.assertEqual(opts[0]["playlist_items"], "1")
         self.assertEqual(opts[0].get("impersonate"), main.YDL_OPTS_BASE.get("impersonate"))
@@ -359,9 +361,8 @@ class InstagramDownloadPipelineTests(unittest.TestCase):
         asyncio.run(response.background())
         self.assertFalse(os.path.exists(root))
 
-    def test_only_both_streams_are_accepted(self):
+    def test_files_without_a_verified_video_stream_are_rejected(self):
         invalid_probes = [
-            json.dumps({"streams": [{"codec_type": "video"}]}),
             json.dumps({"streams": [{"codec_type": "audio"}]}),
             "not json",
             subprocess.TimeoutExpired("ffprobe", 30),
@@ -417,14 +418,30 @@ class InstagramDownloadPipelineTests(unittest.TestCase):
     def test_retry_rejects_first_file_and_accepts_verified_second_attempt(self):
         root, opts, response = self.run_download(
             ["valid", "valid"],
-            [json.dumps({"streams": [{"codec_type": "video"}]}), self.valid_probe],
+            [json.dumps({"streams": [{"codec_type": "audio"}]}), self.valid_probe],
             media_index=2,
         )
         self.assertEqual(len(opts), 2)
-        self.assertTrue(all(o["format"] == "bv+ba/b" for o in opts))
+        self.assertTrue(all(o["format"] == "bv+ba/b/bv" for o in opts))
         self.assertTrue(all(o["playlist_items"] == "3" for o in opts))
         self.assertNotIn("source_address", opts[1])
         self.assertTrue(response.path.startswith(os.path.join(root, "default-route")))
+        asyncio.run(response.background())
+        self.assertFalse(os.path.exists(root))
+
+    def test_video_only_result_is_success_and_does_not_retry(self):
+        video_only_probe = json.dumps({"streams": [{"codec_type": "video"}]})
+        root, opts, response = self.run_download(["valid", "valid"], [video_only_probe])
+        self.assertEqual(len(opts), 1)
+        self.assertTrue(os.path.isfile(response.path))
+        asyncio.run(response.background())
+        self.assertFalse(os.path.exists(root))
+
+    def test_audio_merge_failure_falls_back_to_verified_video_file(self):
+        video_only_probe = json.dumps({"streams": [{"codec_type": "video"}]})
+        root, opts, response = self.run_download(["merge_failure"], [video_only_probe])
+        self.assertEqual(len(opts), 1)
+        self.assertTrue(os.path.isfile(response.path))
         asyncio.run(response.background())
         self.assertFalse(os.path.exists(root))
 

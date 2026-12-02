@@ -449,7 +449,7 @@ function buildMediaCard(item, index) {
     if (item.thumbnail) video.poster = item.thumbnail;
     const source = document.createElement("source");
     source.src = item.processed_video_url || buildProxyUrl(item.url);
-    source.type = "video/mp4";
+    source.type = item.processed_video_type || "video/mp4";
     video.appendChild(source);
     preview.appendChild(video);
   } else {
@@ -580,6 +580,7 @@ async function processInstagramVideos(data, sourceUrl) {
       throw new Error("Instagram returned an invalid processed video. Please try again.");
     }
     item.processed_video_url = URL.createObjectURL(blob);
+    item.processed_video_type = blob.type || "video/mp4";
     state.processedMediaUrls.push(item.processed_video_url);
   }
 }
