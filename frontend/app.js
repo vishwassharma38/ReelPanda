@@ -147,8 +147,7 @@ const TAB_CONFIG = {
     subOptions: [],
   },
   downloader: {
-    placeholderHint:
-      "Paste an Instagram or X public link",
+    placeholderHint: "Paste an Instagram or X public link",
     subOptions: [],
   },
 };
@@ -455,7 +454,8 @@ function buildMediaCard(item, index) {
     if (item.audio_unavailable === true) {
       const warning = document.createElement("p");
       warning.className = "instagram-audio-warning";
-      warning.textContent = "Instagram did not provide an audio track for this video. The available source may be silent, or Instagram may be restricting audio metadata for this request. Try again later.";
+      warning.textContent =
+        "Instagram did not provide an audio track for this video. The available source may be silent";
       preview.appendChild(warning);
     }
   } else {
@@ -484,13 +484,18 @@ function buildMediaCard(item, index) {
   dlBtn.id = `dl-btn-${index}`;
   const activeInput = getActiveInput();
   const sourceUrl = activeInput ? activeInput.value.trim() : "";
-  dlBtn.href = isVideo && item.processed_video_url
-    ? item.processed_video_url
-    : isVideo && isInstagramVideoSource(sourceUrl)
-      ? buildInstagramDownloadUrl(sourceUrl, fileName, item.original_index ?? index)
-    : isVideo && item.audio_url
-      ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
-      : buildProxyUrl(item.url, fileName);
+  dlBtn.href =
+    isVideo && item.processed_video_url
+      ? item.processed_video_url
+      : isVideo && isInstagramVideoSource(sourceUrl)
+        ? buildInstagramDownloadUrl(
+            sourceUrl,
+            fileName,
+            item.original_index ?? index,
+          )
+        : isVideo && item.audio_url
+          ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
+          : buildProxyUrl(item.url, fileName);
   // Video routes return their actual extension in Content-Disposition:
   // Instagram/merge return MP4, while the proxy uses the source content type.
   if (!isVideo) dlBtn.download = fileName;
@@ -568,26 +573,33 @@ async function processInstagramVideos(data, sourceUrl) {
   for (let position = 0; position < videos.length; position += 1) {
     const { item, index } = videos[position];
     setLoading(true);
-    const response = await fetch(buildInstagramDownloadUrl(
-      sourceUrl,
-      `ReelPanda_Video_${index + 1}`,
-      item.original_index ?? index,
-    ));
+    const response = await fetch(
+      buildInstagramDownloadUrl(
+        sourceUrl,
+        `ReelPanda_Video_${index + 1}`,
+        item.original_index ?? index,
+      ),
+    );
     if (!response.ok) {
       let message = "Instagram video processing failed. Please try again.";
       try {
         const errorData = await response.json();
         if (typeof errorData.detail === "string") message = errorData.detail;
-      } catch (_) { /* keep fallback */ }
+      } catch (_) {
+        /* keep fallback */
+      }
       throw new Error(message);
     }
     const blob = await response.blob();
     if (!blob.size || !blob.type.startsWith("video/")) {
-      throw new Error("Instagram returned an invalid processed video. Please try again.");
+      throw new Error(
+        "Instagram returned an invalid processed video. Please try again.",
+      );
     }
     item.processed_video_url = URL.createObjectURL(blob);
     item.processed_video_type = blob.type || "video/mp4";
-    item.audio_unavailable = response.headers.get("X-ReelPanda-Audio-Available") === "false";
+    item.audio_unavailable =
+      response.headers.get("X-ReelPanda-Audio-Available") === "false";
     state.processedMediaUrls.push(item.processed_video_url);
   }
 }
@@ -673,7 +685,8 @@ async function handleFetch() {
       showError("No media items were found in this post.");
       return;
     }
-    if (isInstagramVideoSource(rawUrl)) await processInstagramVideos(data, rawUrl);
+    if (isInstagramVideoSource(rawUrl))
+      await processInstagramVideos(data, rawUrl);
     renderResults(data);
   } catch (err) {
     state.processedMediaUrls.forEach((url) => URL.revokeObjectURL(url));
