@@ -2,19 +2,44 @@ name: Daily Render Reboot & yt-dlp Update
 
 on:
   schedule:
-    # Runs at 00:00 UTC every day
-    - cron: '0 0 * * *'
-  workflow_dispatch: # Allows you to trigger it manually from the Actions tab
+    # Runs every day at 00:00 UTC (05:30 AM IST)
+    - cron: "0 0 * * *"
+
+  workflow_dispatch:
+    # Allows manual execution from the Actions tab
+
+permissions:
+  contents: read
 
 jobs:
   reboot:
+    name: Update yt-dlp & Redeploy ReelPanda
     runs-on: ubuntu-latest
+
     steps:
       - name: Trigger Render Deploy Hook
+        shell: bash
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+
         run: |
-          if [ -z "${{ secrets.RENDER_DEPLOY_HOOK }}" ]; then
-            echo "Error: RENDER_DEPLOY_HOOK secret is not set in GitHub Settings!"
+          if [[ -z "$RENDER_DEPLOY_HOOK" ]]; then
+            echo "::error::RENDER_DEPLOY_HOOK secret is missing from GitHub repository secrets!"
             exit 1
           fi
-          echo "Pinging Render Deploy Hook to trigger a fresh build and yt-dlp upgrade..."
-          curl -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+
+          echo "Triggering ReelPanda Render deployment..."
+          echo "Render will rebuild the backend and install the latest yt-dlp nightly version."
+
+          curl --fail --silent --show-error \
+            --retry 3 \
+            --retry-delay 5 \
+            --retry-connrefused \
+            --connect-timeout 10 \
+            --max-time 60 \
+            --request POST \
+            "$RENDER_DEPLOY_HOOK"
+
+          echo ""
+          echo "Successfully submitted the Render deployment request."
+          echo "Check Render Dashboard to monitor the build and deployment."
