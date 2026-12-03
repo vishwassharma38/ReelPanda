@@ -24,7 +24,7 @@ except Exception:
     _IMPERSONATE_TARGET = None
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse, Response
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, field_validator
 
@@ -1392,14 +1392,15 @@ async def download_proxy(
         raise HTTPException(status_code=502, detail=f"Failed to reach media server: {str(exc)}")
 
 
-@app.get("/ping")
-async def ping():
-    """
-    Lightweight keep-alive endpoint.
-    Point UptimeRobot / cron-job.org at this URL every 5–14 minutes
-    to prevent Render's free-tier from spinning down the service.
-    """
-    return {"status": "pong", "ts": datetime.datetime.utcnow().isoformat() + "Z"}
+@app.api_route("/ping", methods=["GET", "HEAD"])
+async def ping(request: Request):
+    if request.method == "HEAD":
+        return Response(status_code=200)
+
+    return {
+        "status": "pong",
+        "ts": datetime.datetime.utcnow().isoformat() + "Z"
+    }
 
 
 @app.get("/health")
