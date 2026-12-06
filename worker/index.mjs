@@ -85,24 +85,21 @@ export default {
       return env.ASSETS.fetch(request);
     }
 
-    let homeOrigin;
-    let renderOrigin;
+    // Validate each origin independently. A bad primary URL must not prevent
+    // a valid Render fallback from serving the request (and vice versa).
+    let homeOrigin = null;
+    let renderOrigin = null;
 
     try {
       homeOrigin = getOrigin(env.HOME_API_ORIGIN, "HOME_API_ORIGIN");
+    } catch (error) {
+      console.error("[ReelPanda] Invalid home backend configuration:", error.message);
+    }
+
+    try {
       renderOrigin = getOrigin(env.RENDER_API_ORIGIN, "RENDER_API_ORIGIN");
     } catch (error) {
-      console.error("[ReelPanda] Invalid backend configuration:", error.message);
-      return Response.json(
-        { detail: "ReelPanda backend routing is not configured correctly." },
-        {
-          status: 500,
-          headers: {
-            "Cache-Control": "no-store",
-            [BACKEND_HEADER]: "unavailable",
-          },
-        },
-      );
+      console.error("[ReelPanda] Invalid Render backend configuration:", error.message);
     }
 
     const backends = [];
@@ -150,10 +147,18 @@ export default {
         // status and diagnostic payload are not hidden by a generic 502.
         return tagBackend(response, backend.name);
       } catch (error) {
-        console.warn(
-          `[ReelPanda] ${backend.name} backend request failed for ${incomingUrl.pathname}; trying fallback.`,
-          error instanceof Error ? error.message : String(error),
-        );
+        const message = error instanceof Error ? error.message : String(error);
+        if (hasFallback) {
+          console.warn(
+            `[ReelPanda] ${backend.name} backend request failed for ${incomingUrl.pathname}; trying fallback.`,
+            message,
+          );
+        } else {
+          console.error(
+            `[ReelPanda] ${backend.name} backend request failed for ${incomingUrl.pathname}; no fallback remains.`,
+            message,
+          );
+        }
       }
     }
 
