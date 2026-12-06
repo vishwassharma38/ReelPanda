@@ -7,9 +7,9 @@
 // CONFIG
 // ═══════════════════════════════════════════════════════
 const _isLocal = ["localhost", "127.0.0.1"].includes(window.location.hostname);
-const API_BASE = _isLocal
-  ? "http://localhost:8000"
-  : "https://reelpanda-api.onrender.com";
+// In production, route API calls through this site's Cloudflare Worker.
+// The Worker selects the Debian home server first and Render as fallback.
+const API_BASE = _isLocal ? "http://localhost:8000" : "";
 
 // ═══════════════════════════════════════════════════════
 // PAGE CONTEXT
