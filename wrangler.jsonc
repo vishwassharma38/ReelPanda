@@ -1,10 +1,18 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "reelpanda",
+  "main": "./worker/index.mjs",
   "compatibility_date": "2026-12-03",
   "assets": {
     "directory": "./frontend",
+    "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
+    "run_worker_first": ["/api", "/api/*", "/health", "/ping"],
+  },
+  "vars": {
+    // Temporary Quick Tunnel address for testing. Replace with the named-tunnel origin later.
+    "HOME_API_ORIGIN": "https://vincent-filter-futures-submit.trycloudflare.com",
+    "RENDER_API_ORIGIN": "https://reelpanda-api.onrender.com",
   },
   "observability": {
     "enabled": true,
