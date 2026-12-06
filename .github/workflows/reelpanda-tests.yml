@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - fix/instagram-audio-download
+      - feat/home-server-primary-backend
   pull_request:
     paths:
       - "backend/**"
