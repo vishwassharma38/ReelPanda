@@ -189,3 +189,35 @@ test("missing primary origin still allows Render to serve as the backend", async
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("X-ReelPanda-Backend"), "render");
 });
+
+test("invalid home origin does not disable a valid Render fallback", async () => {
+  globalThis.fetch = async (request) => {
+    assert.equal(new URL(request.url).origin, "https://render.example.test");
+    return new Response("render fallback");
+  };
+
+  const response = await worker.fetch(
+    new Request("https://reelpanda.example/api/fetch-info"),
+    makeEnv({ HOME_API_ORIGIN: "not-a-valid-origin" }),
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("X-ReelPanda-Backend"), "render");
+  assert.equal(await response.text(), "render fallback");
+});
+
+test("the final Render 5xx response is preserved and marked as Render", async () => {
+  globalThis.fetch = async (request) => {
+    assert.equal(new URL(request.url).origin, "https://render.example.test");
+    return Response.json({ detail: "Render error" }, { status: 503 });
+  };
+
+  const response = await worker.fetch(
+    new Request("https://reelpanda.example/api/fetch-info"),
+    makeEnv({ HOME_API_ORIGIN: "" }),
+  );
+
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("X-ReelPanda-Backend"), "render");
+  assert.deepEqual(await response.json(), { detail: "Render error" });
+});
