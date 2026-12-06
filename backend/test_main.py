@@ -389,7 +389,10 @@ class InstagramDownloadPipelineTests(unittest.TestCase):
     def test_frontend_download_url_uses_preserved_original_index(self):
         with open(os.path.join(os.path.dirname(__file__), "..", "frontend", "app.js"), encoding="utf-8") as source:
             app_js = source.read()
-        self.assertIn("buildInstagramDownloadUrl(sourceUrl, fileName, item.original_index ?? index)", app_js)
+        self.assertRegex(
+    app_js,
+    r"buildInstagramDownloadUrl\(\s*sourceUrl,\s*fileName,\s*item\.original_index\s*\?\?\s*index,\s*\)",
+)
         self.assertIn("`ReelPanda_Video_${index + 1}`", app_js)
         self.assertIn("if (!isVideo) dlBtn.download = fileName", app_js)
 
