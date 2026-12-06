@@ -11,13 +11,13 @@
   },
   "vars": {
     // Production backend origins. Replace the Quick Tunnel URL with the named Tunnel origin later.
-    "HOME_API_ORIGIN": "https://vincent-filter-futures-submit.trycloudflare.com",
+    "HOME_API_ORIGIN": "https://benefit-reality-balanced-phrases.trycloudflare.com",
     "RENDER_API_ORIGIN": "https://reelpanda-api.onrender.com",
   },
   "previews": {
     "vars": {
       // Preview deployments use the same temporary test backends for end-to-end validation.
-      "HOME_API_ORIGIN": "https://vincent-filter-futures-submit.trycloudflare.com",
+      "HOME_API_ORIGIN": "https://benefit-reality-balanced-phrases.trycloudflare.com",
       "RENDER_API_ORIGIN": "https://reelpanda-api.onrender.com",
     },
   },
