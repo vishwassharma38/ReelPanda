@@ -3,10 +3,15 @@ name: ReelPanda backend tests
 on:
   push:
     branches:
+      - main
       - fix/instagram-audio-download
+      - feat/home-server-primary-backend
   pull_request:
     paths:
       - "backend/**"
+      - "frontend/app.js"
+      - "worker/**"
+      - "wrangler.jsonc"
       - ".github/workflows/reelpanda-tests.yml"
 
 jobs:
@@ -30,3 +35,18 @@ jobs:
 
       - name: Run backend regression tests
         run: python -m unittest discover -s backend -p "test_*.py" -v
+
+  worker-tests:
+    name: Cloudflare Worker tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Worker routing and failover tests
+        run: node --test worker/index.test.mjs
