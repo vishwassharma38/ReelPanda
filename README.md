@@ -46,6 +46,16 @@ ReelPanda's product scope is intentionally limited to Instagram and Twitter/X, r
 
 ---
 
+## Hosting Architecture
+
+- **Frontend:** Cloudflare Workers Static Assets.
+- **API routing:** The frontend sends production API requests to same-origin `/api/*` routes.
+- **Primary backend:** The Debian home server, exposed through Cloudflare Tunnel.
+- **Fallback backend:** The Render web service, used when the home backend cannot be reached or returns a server error.
+- **Backend identification:** API responses include `X-ReelPanda-Backend: home` or `X-ReelPanda-Backend: render`.
+
+The current Quick Tunnel hostname is temporary and intended for testing. For a stable production setup, use a named Cloudflare Tunnel hostname on a domain managed by Cloudflare DNS.
+
 ## Project Structure
 
 ```text
