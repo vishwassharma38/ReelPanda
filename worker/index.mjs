@@ -28,11 +28,11 @@ function getOrigin(value, name) {
     throw new Error(`${name} must be a valid absolute URL.`);
   }
 
-  if (
-    parsed.protocol !== "https:" &&
-    parsed.hostname !== "localhost" &&
-    parsed.hostname !== "127.0.0.1"
-  ) {
+  const isLocalHttp =
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+
+  if (parsed.protocol !== "https:" && !isLocalHttp) {
     throw new Error(`${name} must use HTTPS (except for local development).`);
   }
 
@@ -124,14 +124,16 @@ export default {
       );
     }
 
-    for (const backend of backends) {
+    for (let index = 0; index < backends.length; index += 1) {
+      const backend = backends[index];
+      const hasFallback = index < backends.length - 1;
       try {
         const response = await fetchFromBackend(request, backend.origin);
 
         // A 5xx response indicates an unhealthy upstream. Discard its body
         // and try the next backend. Client/application errors (4xx) are real
         // API responses and should be returned without failover.
-        if (response.status >= 500) {
+        if (response.status >= 500 && hasFallback) {
           try {
             await response.body?.cancel();
           } catch {
@@ -144,6 +146,8 @@ export default {
           continue;
         }
 
+        // Return the final backend's own response (including a 5xx) so its
+        // status and diagnostic payload are not hidden by a generic 502.
         return tagBackend(response, backend.name);
       } catch (error) {
         console.warn(
