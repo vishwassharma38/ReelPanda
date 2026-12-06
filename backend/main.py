@@ -733,7 +733,7 @@ async def fetch_info(payload: FetchRequest):
     platform = classify_url(url)
 
     try:
-        info = run_yt_dlp(url)
+        info = await asyncio.to_thread(run_yt_dlp, url)
     except yt_dlp.utils.DownloadError as exc:
         detail = str(exc).lower()
 
