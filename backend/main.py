@@ -12,6 +12,7 @@ import mimetypes
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.parse
 from typing import Optional
 
@@ -350,6 +351,23 @@ def ensure_media_extension(filename: str, url: str, content_type: str) -> str:
     return f"{filename}{content_extension or source_extension}"
 
 
+_TRUSTED_MEDIA_SUFFIXES = (
+    "fbcdn.net", "cdninstagram.com", "twimg.com", "googlevideo.com",
+    "youtube.com", "ytimg.com", "tiktokcdn.com", "tiktokv.com",
+    "pinimg.com", "vimeocdn.com", "akamaized.net", "cloudfront.net",
+    "usercontent.com", "googleusercontent.com", "fbcdn.com",
+)
+
+
+def _is_trusted_media_url(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return parsed.scheme == "https" and any(
+        host == suffix or host.endswith("." + suffix)
+        for suffix in _TRUSTED_MEDIA_SUFFIXES
+    )
+
+
 def _has_codec(value: Optional[str]) -> bool:
     """
     Return True only when yt-dlp positively identifies a codec.
@@ -370,13 +388,27 @@ def _format_number(fmt: dict, key: str) -> float:
         return 0.0
 
 
+def _selected_video_has_audio(formats: list[dict], video_url: Optional[str]) -> Optional[bool]:
+    """Return codec-backed audio status for the selected video URL, if known."""
+    if not video_url:
+        return None
+    selected = next((fmt for fmt in formats or [] if isinstance(fmt, dict) and fmt.get("url") == video_url), None)
+    if not selected:
+        return None
+    if _has_codec(selected.get("acodec")):
+        return True
+    if isinstance(selected.get("acodec"), str) and selected["acodec"].strip().lower() == "none":
+        return False
+    return None
+
+
 def extract_best_formats(formats: list[dict]) -> tuple[Optional[str], Optional[str]]:
     """
     Select a video URL and, when needed, a separate audio URL.
 
-    Prefer the best video-only + audio-only pair over a lower-quality
-    progressive format. Keep HLS formats as a last resort; FFmpeg can read
-    supported manifests when creating the final downloadable MP4.
+    Prefer a compatible progressive combined format when it is within 360p of
+    the best video-only option (720p remains the practical target). Never
+    choose manifest/fragment formats for this direct-download selector.
     """
     if not formats:
         return None, None
@@ -416,7 +448,31 @@ def extract_best_formats(formats: list[dict]) -> tuple[Optional[str], Optional[s
     combined = [
         fmt for fmt in candidates
         if _has_codec(fmt.get("vcodec")) and _has_codec(fmt.get("acodec"))
+        and str(fmt.get("ext") or urllib.parse.urlsplit(str(fmt.get("url"))).path.rsplit(".", 1)[-1]).lower() in {"mp4", "m4v"}
+        and str(fmt.get("protocol") or "https").lower() in {"https", "http"}
     ]
+
+    if combined:
+        compatible_combined = [fmt for fmt in combined if
+            str(fmt.get("vcodec") or "").lower().startswith(("avc1", "avc3", "h264"))
+            and str(fmt.get("acodec") or "").lower().startswith(("mp4a", "aac"))
+        ]
+        best_combined = max(compatible_combined, key=lambda fmt: (
+            _format_number(fmt, "height"), _format_number(fmt, "fps"),
+            _format_number(fmt, "tbr"),
+            _format_number(fmt, "filesize") or _format_number(fmt, "filesize_approx"),
+        )) if compatible_combined else None
+        best_video = max(video_only, key=lambda fmt: (
+            _format_number(fmt, "height"), _format_number(fmt, "fps"),
+            _format_number(fmt, "tbr"),
+        )) if video_only else None
+        combined_height = _format_number(best_combined, "height") if best_combined else 0
+        # Don't trade away a substantial amount of resolution to avoid a merge.
+        if best_combined and (
+            not best_video
+            or (combined_height >= 720 and _format_number(best_video, "height") - combined_height <= 360)
+        ):
+            return best_combined["url"], None
 
     if video_only and audio_only:
         best_video = max(
@@ -514,6 +570,8 @@ class MediaItem(BaseModel):
     original_index: Optional[int] = None
     # Present when the extractor exposes separate video-only and audio-only streams.
     audio_url: Optional[str] = None
+    # None means the extractor did not report enough codec information.
+    has_audio: Optional[bool] = None
 
 
 class FetchResponse(BaseModel):
@@ -546,6 +604,7 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
     media_type = "image"
     media_url: Optional[str] = None
     media_audio_url: Optional[str] = None
+    media_has_audio: Optional[bool] = None
 
     # ── Strategy 1: formats array (most videos) ──────────────
     if entry.get("formats"):
@@ -554,6 +613,7 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
         elif any(f.get("acodec") not in (None, "none", "") for f in entry["formats"] if f.get("url")):
             media_type = "video"
         media_url, media_audio_url = extract_best_formats(entry["formats"])
+        media_has_audio = _selected_video_has_audio(entry["formats"], media_url)
 
     # ── Strategy 2: requested_formats (yt-dlp best-pick) ─────
     # A previous strategy may have selected a video-only URL. Still inspect
@@ -564,8 +624,10 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
         ):
             media_type = "video"
         requested_url, requested_audio_url = extract_best_formats(entry["requested_formats"])
+        requested_has_audio = _selected_video_has_audio(entry["requested_formats"], requested_url)
         if not media_url:
             media_url = requested_url
+            media_has_audio = requested_has_audio
         if not media_audio_url:
             media_audio_url = requested_audio_url
 
@@ -606,6 +668,7 @@ def _build_media_item_from_entry(entry: dict) -> MediaItem:
         height=entry.get("height"),
         duration=entry.get("duration"),
         audio_url=media_audio_url,
+        has_audio=media_has_audio,
     )
 
 
@@ -732,8 +795,11 @@ async def fetch_info(payload: FetchRequest):
     url = payload.url
     platform = classify_url(url)
 
+    request_started = time.perf_counter()
     try:
+        extraction_started = time.perf_counter()
         info = await asyncio.to_thread(run_yt_dlp, url)
+        logger.info("[media] stage=metadata_extraction duration_ms=%.1f platform=%s", (time.perf_counter() - extraction_started) * 1000, platform)
     except yt_dlp.utils.DownloadError as exc:
         detail = str(exc).lower()
 
@@ -916,6 +982,7 @@ async def fetch_info(payload: FetchRequest):
                 },
             )
 
+        logger.info("[media] stage=fetch_info_total duration_ms=%.1f platform=%s", (time.perf_counter() - request_started) * 1000, platform)
         return FetchResponse(
             platform=platform,
             title=info.get("title") or info.get("description"),
@@ -998,6 +1065,7 @@ async def download_instagram(
         if not os.path.isfile(path) or os.path.getsize(path) <= 0:
             return False, False, "Downloaded media is missing or empty"
         try:
+            probe_started = time.perf_counter()
             probe = subprocess.run(
                 [
                     ffprobe,
@@ -1012,7 +1080,9 @@ async def download_instagram(
                 check=False,
             )
             if probe.returncode != 0:
+                logger.info("[download] stage=ffprobe duration_ms=%.1f", (time.perf_counter() - probe_started) * 1000)
                 return False, False, (probe.stderr or "FFprobe could not inspect the downloaded media")[-1000:]
+            logger.info("[download] stage=ffprobe duration_ms=%.1f", (time.perf_counter() - probe_started) * 1000)
             try:
                 result = json.loads(probe.stdout or "")
                 streams = result.get("streams") if isinstance(result, dict) else None
@@ -1064,6 +1134,17 @@ async def download_instagram(
         # logged-out Polaris GraphQL path is gated on this capability.
         opts.pop("skip_download", None)
         opts.pop("cookiefile", None)
+        stream_started: dict[str, float] = {}
+
+        def log_download_timing(event: dict) -> None:
+            info_dict = event.get("info_dict") or {}
+            media_stage = "audio_download" if info_dict.get("vcodec") in (None, "none") else "video_download"
+            key = f"{media_stage}:{info_dict.get('format_id', 'unknown')}"
+            if event.get("status") == "downloading":
+                stream_started.setdefault(key, time.perf_counter())
+            elif event.get("status") == "finished" and key in stream_started:
+                logger.info("[download] strategy=yt_dlp_fallback stage=%s duration_ms=%.1f", media_stage, (time.perf_counter() - stream_started.pop(key)) * 1000)
+
         opts.update({
             "quiet": True,
             "no_warnings": True,
@@ -1085,6 +1166,7 @@ async def download_instagram(
             "overwrites": True,
             "retries": 2,
             "fragment_retries": 2,
+            "progress_hooks": [log_download_timing],
         })
         # Honour the normal cookiefile option when an operator has explicitly
         # supplied one, while never requiring or bundling login credentials.
@@ -1097,8 +1179,10 @@ async def download_instagram(
         extraction_error = ""
         info = {}
         try:
+            ytdlp_started = time.perf_counter()
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(normalized_url, download=True) or {}
+            logger.info("[download] strategy=yt_dlp_fallback stage=extract_and_download duration_ms=%.1f", (time.perf_counter() - ytdlp_started) * 1000)
 
             logger.info(
                 "[instagram-download] Extraction diagnostics: %s",
@@ -1133,6 +1217,7 @@ async def download_instagram(
     try:
         # Retry retrieval failures once. A verified video-only result succeeds
         # immediately, so missing audio never triggers another extraction.
+        fallback_started = time.perf_counter()
         attempts = [
             ("0.0.0.0", os.path.join(temp_root, "ipv4")),
             (None, os.path.join(temp_root, "default-route")),
@@ -1149,9 +1234,8 @@ async def download_instagram(
                 break
             last_reason = result
             logger.warning(
-                "[instagram-download] Attempt using %s did not produce verified audio/video: %s",
+                "[instagram-download] Attempt using %s did not produce verified audio/video",
                 source_address or "default route",
-                last_reason,
             )
 
         if not verified_path:
@@ -1160,6 +1244,8 @@ async def download_instagram(
                 status_code=422,
                 detail=last_reason or "Instagram could not retrieve a usable video. Please try again later.",
             )
+
+        logger.info("[download] strategy=yt_dlp_fallback stage=total duration_ms=%.1f has_audio=%s", (time.perf_counter() - fallback_started) * 1000, has_audio)
 
         return FileResponse(
             verified_path,
@@ -1184,6 +1270,7 @@ async def download_merge(
     audio_url: str = Query(..., description="Direct audio-only media URL"),
     filename: Optional[str] = Query(None, description="MP4 download filename"),
     source_url: Optional[str] = Query(None, description="Original post URL used as Referer"),
+    media_index: int = Query(0, ge=0, le=100, description="Zero-based Instagram carousel position for fallback"),
 ):
     """
     Mux separate source streams into one MP4 with FFmpeg.
@@ -1191,8 +1278,8 @@ async def download_merge(
     FFmpeg reads the remote URLs directly, so it can handle supported HLS/DASH
     manifests and their segments. Only the completed MP4 is staged locally.
     """
-    if not video_url.startswith(("http://", "https://")) or not audio_url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="Invalid media URL.")
+    if not _is_trusted_media_url(video_url) or not _is_trusted_media_url(audio_url):
+        raise HTTPException(status_code=400, detail="Media URL host is not supported.")
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -1209,8 +1296,8 @@ async def download_merge(
     referer = "https://www.instagram.com/"
     if source_url:
         parsed_source = urllib.parse.urlparse(source_url)
-        if parsed_source.scheme in ("http", "https") and parsed_source.netloc:
-            referer = f"{parsed_source.scheme}://{parsed_source.netloc}/"
+        if parsed_source.scheme in ("http", "https") and parsed_source.hostname:
+            referer = f"{parsed_source.scheme}://{parsed_source.hostname}/"
 
     # FFmpeg's HTTP input protocol accepts CRLF-delimited custom headers.
     request_headers = (
@@ -1249,6 +1336,7 @@ async def download_merge(
             "-fs", str(max_output_bytes),
             output_path,
         ]
+        merge_started = time.perf_counter()
         result = subprocess.run(
             lossless_command,
             capture_output=True,
@@ -1257,6 +1345,7 @@ async def download_merge(
             check=False,
         )
         if result.returncode == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) > 0:
+            logger.info("[download] strategy=audio_video_merge stage=ffmpeg_stream_copy duration_ms=%.1f", (time.perf_counter() - merge_started) * 1000)
             return result
 
         try:
@@ -1273,21 +1362,40 @@ async def download_merge(
             "-fs", str(max_output_bytes),
             output_path,
         ]
-        return subprocess.run(
+        result = subprocess.run(
             compatible_command,
             capture_output=True,
             text=True,
             timeout=300,
             check=False,
         )
+        logger.info("[download] strategy=audio_video_merge stage=ffmpeg_copy_video_aac_audio duration_ms=%.1f", (time.perf_counter() - merge_started) * 1000)
+        return result
 
     try:
+        merge_started = time.perf_counter()
         result = await asyncio.to_thread(run_ffmpeg_merge)
+        logger.info("[download] strategy=audio_video_merge stage=total duration_ms=%.1f", (time.perf_counter() - merge_started) * 1000)
         output_size = os.path.getsize(output_path) if os.path.isfile(output_path) else 0
         if output_size >= max_output_bytes:
             raise HTTPException(status_code=413, detail="The merged MP4 exceeds the configured output size limit.")
         if result.returncode != 0 or output_size == 0:
-            logger.error("FFmpeg merge failed (exit=%s): %s", result.returncode, (result.stderr or "")[-4000:])
+            # FFmpeg diagnostics may include signed input URLs; log status only.
+            logger.error("FFmpeg merge failed (exit=%s)", result.returncode)
+            if source_url:
+                try:
+                    normalized_source = sanitize_url(source_url)
+                except ValueError:
+                    normalized_source = ""
+                if _is_supported_instagram_video_url(normalized_source):
+                    fallback_params = urllib.parse.urlencode({
+                        "source_url": normalized_source,
+                        "filename": filename or output_name,
+                        "media_index": media_index,
+                    })
+                    logger.info("[download] strategy=yt_dlp_fallback reason=merge_upstream_failure")
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+                    return RedirectResponse(f"/api/download-instagram?{fallback_params}", status_code=307)
             raise HTTPException(
                 status_code=502,
                 detail="The video and audio streams were retrieved, but could not be combined into an MP4.",
@@ -1324,47 +1432,85 @@ async def download_proxy(
     Spoofs browser headers to bypass CORS, referer checks, and signed URL restrictions.
     Supports HTTP Range requests so video players can scrub and buffer correctly.
     """
-    if not media_url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="Invalid media URL.")
+    if not _is_trusted_media_url(media_url):
+        raise HTTPException(status_code=400, detail="Media URL host is not supported.")
 
     # Build platform-specific referer dynamically
     referer = "https://www.instagram.com/"
     if source_url:
         parsed = urllib.parse.urlparse(source_url)
-        referer = f"{parsed.scheme}://{parsed.netloc}/"
+        if parsed.scheme in {"http", "https"} and parsed.hostname:
+            referer = f"{parsed.scheme}://{parsed.hostname}/"
     elif "fbcdn" in media_url or "facebook" in media_url:
         referer = "https://www.facebook.com/"
 
     headers = {**SPOOF_HEADERS, "Referer": referer}
+    # Avoid HTTPX transparently decoding a compressed media representation;
+    # Content-Length and byte ranges must describe the exact bytes forwarded.
+    headers["Accept-Encoding"] = "identity"
     
     # Forward the client's Range header to support video buffering/seeking
     client_range = request.headers.get("range")
     if client_range:
         headers["Range"] = client_range
 
+    started = time.perf_counter()
+    client = httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(30.0, read=120.0))
+    response = None
     try:
-        # Disable timeout for large video streams
-        client = httpx.AsyncClient(follow_redirects=True, timeout=None)
-        req = client.build_request("GET", media_url, headers=headers)
-        response = await client.send(req, stream=True)
+        current_url = media_url
+        for _ in range(6):
+            if not _is_trusted_media_url(current_url):
+                raise HTTPException(status_code=400, detail="Media redirect host is not supported.")
+            req = client.build_request("GET", current_url, headers=headers)
+            response = await client.send(req, stream=True)
+            if response.status_code not in {301, 302, 303, 307, 308}:
+                break
+            location = response.headers.get("location")
+            await response.aclose()
+            if not location:
+                raise HTTPException(status_code=502, detail="Media server returned an invalid redirect.")
+            current_url = urllib.parse.urljoin(current_url, location)
+        else:
+            raise HTTPException(status_code=502, detail="Media server redirected too many times.")
+
+        assert response is not None
 
         if response.status_code >= 400:
             await response.aclose()
             await client.aclose()
+            if response.status_code in {403, 404, 410, 416, 429, 500, 502, 503} and source_url:
+                try:
+                    normalized_source = sanitize_url(source_url)
+                except ValueError:
+                    normalized_source = ""
+                if _is_supported_instagram_video_url(normalized_source):
+                    fallback_params = urllib.parse.urlencode({"source_url": normalized_source, "filename": filename or "ReelPanda_Video.mp4"})
+                    logger.info("[download] strategy=yt_dlp_fallback reason=proxy_upstream_%d", response.status_code)
+                    return RedirectResponse(f"/api/download-instagram?{fallback_params}", status_code=307)
             raise HTTPException(
                 status_code=response.status_code,
                 detail=f"Remote server returned {response.status_code}.",
             )
 
         content_type = response.headers.get("content-type", "application/octet-stream")
-        dl_filename = filename or guess_filename(media_url, content_type)
+        dl_filename = os.path.basename(filename or guess_filename(media_url, content_type))
         if filename:
             dl_filename = ensure_media_extension(dl_filename, media_url, content_type)
+        dl_filename = re.sub(r'[\r\n"\\]', "_", dl_filename) or "download"
 
         async def streamer():
+            first = True
             try:
-                async for chunk in response.aiter_bytes(chunk_size=65536):
+                async for chunk in response.aiter_raw(chunk_size=65536):
+                    if first:
+                        first = False
+                        logger.info("[download] strategy=direct_proxy first_byte_ms=%.1f", (time.perf_counter() - started) * 1000)
                     yield chunk
+                logger.info("[download] strategy=direct_proxy total_ms=%.1f", (time.perf_counter() - started) * 1000)
+            except (httpx.RequestError, asyncio.CancelledError):
+                logger.warning("[download] strategy=direct_proxy stream_interrupted elapsed_ms=%.1f", (time.perf_counter() - started) * 1000)
+                raise
             finally:
                 await response.aclose()
                 await client.aclose()
@@ -1373,13 +1519,21 @@ async def download_proxy(
         resp_headers = {
             "Content-Disposition": f'attachment; filename="{dl_filename}"',
             "X-Content-Type-Options": "nosniff",
-            "Accept-Ranges": "bytes",
         }
         
         if "content-length" in response.headers:
             resp_headers["Content-Length"] = response.headers["content-length"]
-        if "content-range" in response.headers:
+        if response.headers.get("content-encoding"):
+            resp_headers["Content-Encoding"] = response.headers["content-encoding"]
+        if response.status_code == 206 and "content-range" in response.headers:
             resp_headers["Content-Range"] = response.headers["content-range"]
+            resp_headers["Accept-Ranges"] = response.headers.get("accept-ranges", "bytes")
+        elif response.status_code != 206:
+            resp_headers.pop("Content-Length", None) if response.status_code in {301, 302, 303, 307, 308} else None
+        if response.status_code == 206 and "content-range" not in response.headers:
+            await response.aclose()
+            await client.aclose()
+            raise HTTPException(status_code=502, detail="Media server returned an invalid range response.")
 
         return StreamingResponse(
             streamer(),
@@ -1388,8 +1542,17 @@ async def download_proxy(
             headers=resp_headers,
         )
 
-    except httpx.RequestError as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to reach media server: {str(exc)}")
+    except HTTPException:
+        if response is not None:
+            await response.aclose()
+        await client.aclose()
+        raise
+    except httpx.RequestError:
+        if response is not None:
+            await response.aclose()
+        await client.aclose()
+        logger.warning("[download] strategy=direct_proxy upstream_error elapsed_ms=%.1f", (time.perf_counter() - started) * 1000)
+        raise HTTPException(status_code=502, detail="Failed to reach media server.")
 
 
 @app.api_route("/ping", methods=["GET", "HEAD"])

@@ -257,6 +257,28 @@ class InstagramMediaSelectionTests(unittest.TestCase):
             ("https://cdn.example/combined.mp4", None),
         )
 
+    def test_suitable_combined_mp4_beats_separate_streams(self):
+        formats = [
+            {"url": "https://cdn.example/video-1080.mp4", "ext": "mp4", "protocol": "https",
+             "vcodec": "avc1", "acodec": "none", "height": 1080},
+            {"url": "https://cdn.example/audio.m4a", "ext": "m4a", "protocol": "https",
+             "vcodec": "none", "acodec": "mp4a", "abr": 128},
+            {"url": "https://cdn.example/combined-720.mp4", "ext": "mp4", "protocol": "https",
+             "vcodec": "avc1", "acodec": "mp4a", "height": 720},
+        ]
+        self.assertEqual(main.extract_best_formats(formats), (formats[2]["url"], None))
+
+    def test_unreasonably_lower_combined_format_keeps_separate_streams(self):
+        formats = [
+            {"url": "https://cdn.example/video-2160.mp4", "ext": "mp4", "protocol": "https",
+             "vcodec": "avc1", "acodec": "none", "height": 2160},
+            {"url": "https://cdn.example/audio.m4a", "ext": "m4a", "protocol": "https",
+             "vcodec": "none", "acodec": "mp4a", "abr": 128},
+            {"url": "https://cdn.example/combined-720.mp4", "ext": "mp4", "protocol": "https",
+             "vcodec": "avc1", "acodec": "mp4a", "height": 720},
+        ]
+        self.assertEqual(main.extract_best_formats(formats), (formats[0]["url"], formats[1]["url"]))
+
     def test_direct_format_selector_rejects_dash_fragments_and_handles_empty_metadata(self):
         good = {"url": "https://cdn.example/direct.mp4", "protocol": "https",
                 "vcodec": "avc1", "acodec": "mp4a", "height": 720}
@@ -282,6 +304,13 @@ class InstagramMediaSelectionTests(unittest.TestCase):
         self.assertEqual(item.type, "video")
         self.assertEqual(item.url, "https://cdn.example/video.mp4")
         self.assertEqual(item.audio_url, "https://cdn.example/audio.m4a")
+        self.assertIs(item.has_audio, False)
+
+    def test_media_item_has_audio_is_unknown_when_codec_is_unknown(self):
+        item = main._build_media_item_from_entry({"formats": [
+            {"url": "https://cdn.example/video.mp4", "vcodec": "avc1", "acodec": "unknown", "height": 720},
+        ]})
+        self.assertIsNone(item.has_audio)
 
     def test_fetch_info_preserves_original_carousel_positions_when_entries_are_skipped(self):
         valid = lambda name: {"url": f"https://cdn.example/{name}.mp4", "vcodec": "avc1"}
@@ -395,6 +424,7 @@ class InstagramDownloadPipelineTests(unittest.TestCase):
 )
         self.assertIn("`ReelPanda_Video_${index + 1}`", app_js)
         self.assertIn("if (!isVideo) dlBtn.download = fileName", app_js)
+        self.assertIn("media_index: String(mediaIndex)", app_js)
 
     def test_proxy_video_filename_preserves_response_extension(self):
         self.assertEqual(
@@ -493,6 +523,93 @@ class InstagramDashScraperTests(unittest.TestCase):
 
         self.assertEqual(item["url"], "https://cdn.example/progressive-video.mp4")
         self.assertNotIn("audio_url", item)
+
+
+class ProxyStreamingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_proxy_yields_upstream_chunks_incrementally_and_closes_resources(self):
+        yielded = []
+
+        class FakeResponse:
+            status_code = 200
+            headers = {"content-type": "video/mp4", "content-length": "6"}
+            closed = False
+
+            async def aiter_raw(self, chunk_size):
+                yielded.append("first requested")
+                yield b"abc"
+                yielded.append("second requested")
+                yield b"def"
+
+            async def aclose(self):
+                self.closed = True
+
+        class FakeClient:
+            closed = False
+
+            def __init__(self):
+                self.response = FakeResponse()
+
+            def build_request(self, *args, **kwargs):
+                return (args, kwargs)
+
+            async def send(self, *args, **kwargs):
+                return self.response
+
+            async def aclose(self):
+                self.closed = True
+
+        client = FakeClient()
+        request = mock.Mock(headers={})
+        with mock.patch.object(main.httpx, "AsyncClient", return_value=client):
+            result = await main.download_proxy(
+                request,
+                "https://video.cdninstagram.com/media.mp4",
+                "clip.mp4",
+                "https://www.instagram.com/reel/abc123/",
+            )
+            stream = result.body_iterator
+            self.assertEqual(await anext(stream), b"abc")
+            self.assertEqual(yielded, ["first requested"])
+            await stream.aclose()
+
+        self.assertTrue(client.response.closed)
+        self.assertTrue(client.closed)
+
+    async def test_proxy_rejects_untrusted_redirect_without_following_it(self):
+        class FakeResponse:
+            status_code = 302
+            headers = {"location": "http://127.0.0.1/admin"}
+            closed = False
+
+            async def aclose(self):
+                self.closed = True
+
+        class FakeClient:
+            def __init__(self):
+                self.response = FakeResponse()
+                self.closed = False
+
+            def build_request(self, *args, **kwargs):
+                return None
+
+            async def send(self, *args, **kwargs):
+                return self.response
+
+            async def aclose(self):
+                self.closed = True
+
+        client = FakeClient()
+        with mock.patch.object(main.httpx, "AsyncClient", return_value=client):
+            with self.assertRaises(main.HTTPException) as raised:
+                await main.download_proxy(
+                    mock.Mock(headers={}),
+                    "https://video.cdninstagram.com/media.mp4",
+                    None,
+                    None,
+                )
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertTrue(client.response.closed)
+        self.assertTrue(client.closed)
 
 
 if __name__ == "__main__":

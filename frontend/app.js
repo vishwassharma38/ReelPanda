@@ -483,19 +483,22 @@ function buildMediaCard(item, index) {
   const activeInput = getActiveInput();
   const sourceUrl = activeInput ? activeInput.value.trim() : "";
   const isInstagramVideo = isVideo && isInstagramVideoSource(sourceUrl);
-  dlBtn.href = isInstagramVideo
+  const hasAudio = item.has_audio;
+  const hasReliableCombinedSource = isVideo && item.url && hasAudio === true;
+  const hasReliableSeparateSources = isVideo && hasAudio === false && item.audio_url;
+  dlBtn.href = isInstagramVideo && !hasReliableCombinedSource && !hasReliableSeparateSources
     ? buildInstagramDownloadUrl(
         sourceUrl,
         fileName,
         item.original_index ?? index,
       )
-    : isVideo && item.audio_url
-      ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
+    : isVideo && item.audio_url && (hasAudio === false || hasAudio == null)
+      ? buildAudioMergeUrl(item.url, item.audio_url, fileName, item.original_index ?? index)
       : buildProxyUrl(item.url, fileName);
   // Video routes return their actual extension in Content-Disposition:
   // Instagram/merge return MP4, while the proxy uses the source content type.
   if (!isVideo) dlBtn.download = fileName;
-  else if (isInstagramVideo) dlBtn.download = `${fileName}.mp4`;
+  else if (isInstagramVideo && !hasReliableCombinedSource) dlBtn.download = `${fileName}.mp4`;
   dlBtn.rel = "noopener noreferrer";
   dlBtn.className = `dl-btn${isVideo ? "" : " photo-btn"}`;
   dlBtn.innerHTML = `
@@ -556,11 +559,12 @@ function buildInstagramDownloadUrl(sourceUrl, filename, mediaIndex = 0) {
   return `${API_BASE}/api/download-instagram?${params.toString()}`;
 }
 
-function buildAudioMergeUrl(videoUrl, audioUrl, filename) {
+function buildAudioMergeUrl(videoUrl, audioUrl, filename, mediaIndex = 0) {
   const params = new URLSearchParams({
     video_url: videoUrl,
     audio_url: audioUrl,
     filename,
+    media_index: String(mediaIndex),
   });
   const input = getActiveInput();
   const sourceUrl = input ? input.value.trim() : "";

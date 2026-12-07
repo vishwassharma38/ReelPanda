@@ -274,6 +274,35 @@ test("Instagram video download uses a direct anchor URL and no JavaScript fetch"
   assert.equal(harness.objectUrlCalls.length, 0);
 });
 
+test("Instagram combined audio video metadata uses the direct proxy", async () => {
+  const harness = createHarness();
+  harness.elements["url-input"].value = REEL_URL;
+  harness.setFetch(async () => jsonResponse({ platform: "instagram", media: [videoItem({ has_audio: true })] }));
+  await harness.rp.handleFetch();
+  const url = new URL(downloadAnchors(harness.elements)[0].href, "https://reelpanda.online");
+  assert.equal(url.pathname, "/api/download-proxy");
+  assert.equal(url.searchParams.get("media_url"), videoItem().url);
+});
+
+test("Instagram separate streams use the merge route", async () => {
+  const harness = createHarness();
+  harness.elements["url-input"].value = REEL_URL;
+  harness.setFetch(async () => jsonResponse({ platform: "instagram", media: [videoItem({ has_audio: false, audio_url: "https://cdn.example.test/audio.m4a" })] }));
+  await harness.rp.handleFetch();
+  const url = new URL(downloadAnchors(harness.elements)[0].href, "https://reelpanda.online");
+  assert.equal(url.pathname, "/api/download-merge");
+  assert.equal(url.searchParams.get("audio_url"), "https://cdn.example.test/audio.m4a");
+});
+
+test("legacy Instagram metadata without audio status keeps the yt-dlp fallback", async () => {
+  const harness = createHarness();
+  harness.elements["url-input"].value = REEL_URL;
+  harness.setFetch(async () => jsonResponse({ platform: "instagram", media: [videoItem()] }));
+  await harness.rp.handleFetch();
+  const url = new URL(downloadAnchors(harness.elements)[0].href, "https://reelpanda.online");
+  assert.equal(url.pathname, "/api/download-instagram");
+});
+
 test("carousel cards preserve each item's original media index", async () => {
   const harness = createHarness();
   const carouselUrl = "https://www.instagram.com/p/CAROUSEL1/";
