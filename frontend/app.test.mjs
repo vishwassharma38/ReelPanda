@@ -274,6 +274,25 @@ test("Instagram video download uses a direct anchor URL and no JavaScript fetch"
   assert.equal(harness.objectUrlCalls.length, 0);
 });
 
+test("video download shows a per-card estimate without intercepting the native anchor", async () => {
+  const harness = createHarness();
+  harness.elements["url-input"].value = REEL_URL;
+  harness.setFetch(async () => jsonResponse({ platform: "instagram", media: [videoItem()] }));
+  await harness.rp.handleFetch();
+
+  const anchor = downloadAnchors(harness.elements)[0];
+  const card = walk(harness.elements["media-feed"]).find((element) => element.className === "media-card");
+  anchor.listeners.get("click").forEach((handler) => handler({}));
+
+  const notice = card.children.find((element) => element.className === "download-wait-notice");
+  assert.ok(notice);
+  assert.match(notice.children[0].textContent, /Please wait for 40 seconds/);
+  assert.match(notice.children[0].textContent, /donate to support my life/);
+  assert.equal(notice.children[1].textContent, "Estimated time remaining: 00:40");
+  assert.equal(anchor.href.includes("/api/download-instagram"), true);
+  assert.equal(harness.requests.length, 1, "click must not start a JavaScript download request");
+});
+
 test("Instagram combined audio video metadata uses the direct proxy", async () => {
   const harness = createHarness();
   harness.elements["url-input"].value = REEL_URL;

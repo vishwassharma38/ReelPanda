@@ -10,6 +10,10 @@ const _isLocal = ["localhost", "127.0.0.1"].includes(window.location.hostname);
 // In production, route API calls through this site's Cloudflare Worker.
 // The Worker selects the Debian home server first and Render as fallback.
 const API_BASE = _isLocal ? "http://localhost:8000" : "";
+// Native download anchors expose no response timing to this page. Keep the
+// estimate and fallback lifetime configurable until server timings are available.
+const DOWNLOAD_WAIT_ESTIMATE_SECONDS = 40;
+const DOWNLOAD_NOTICE_MAX_SECONDS = 180;
 
 // ═══════════════════════════════════════════════════════
 // PAGE CONTEXT
@@ -26,6 +30,7 @@ const state = {
   theme: "dark",
   // legacy tab support (old-style tab bar, gracefully ignored on current pages)
   activeTab: PAGE_KEY,
+  downloadNotices: new Set(),
 };
 
 // ═══════════════════════════════════════════════════════
@@ -351,6 +356,7 @@ function setLoading(loading) {
 // RESULTS
 // ═══════════════════════════════════════════════════════
 function clearResults() {
+  clearDownloadNotices();
   if (dom.resultsSection) dom.resultsSection.classList.remove("show");
   if (dom.mediaFeed) dom.mediaFeed.innerHTML = "";
   if (dom.resultsHeading) dom.resultsHeading.textContent = "";
@@ -358,6 +364,7 @@ function clearResults() {
 }
 
 function renderResults(data) {
+  clearDownloadNotices();
   state.results = data;
   if (!dom.mediaFeed) return;
   dom.mediaFeed.innerHTML = "";
@@ -405,6 +412,70 @@ function renderResults(data) {
 // ═══════════════════════════════════════════════════════
 // MEDIA CARD
 // ═══════════════════════════════════════════════════════
+function formatWaitEstimate(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds % 60;
+  if (minutes && remainder) return `${minutes} minute${minutes === 1 ? "" : "s"} ${remainder} seconds`;
+  if (minutes) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  return `${seconds} seconds`;
+}
+
+function formatCountdown(seconds) {
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function clearDownloadNotices() {
+  state.downloadNotices.forEach((notice) => clearTimeout(notice.timer));
+  state.downloadNotices.clear();
+}
+
+function showDownloadNotice(card) {
+  for (const existing of state.downloadNotices) {
+    if (existing.card === card) {
+      clearTimeout(existing.timer);
+      existing.notice.remove();
+      state.downloadNotices.delete(existing);
+    }
+  }
+  const notice = document.createElement("div");
+  notice.className = "download-wait-notice";
+  notice.setAttribute("role", "status");
+  notice.setAttribute("aria-live", "polite");
+  const message = document.createElement("p");
+  const countdown = document.createElement("span");
+  countdown.className = "download-wait-countdown";
+  const startedAt = Date.now();
+  message.textContent = `I'm super poor and running this VPS from my mom's basement. Please wait for ${formatWaitEstimate(DOWNLOAD_WAIT_ESTIMATE_SECONDS)}, or donate to support my life and help make this server faster.`;
+  notice.appendChild(message);
+  notice.appendChild(countdown);
+  card.appendChild(notice);
+
+  const entry = { timer: null, card, notice };
+  state.downloadNotices.add(entry);
+  const update = () => {
+    if (card.isConnected === false) {
+      clearTimeout(entry.timer);
+      state.downloadNotices.delete(entry);
+      return;
+    }
+    const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+    if (elapsed >= DOWNLOAD_NOTICE_MAX_SECONDS) {
+      notice.remove();
+      state.downloadNotices.delete(entry);
+      return;
+    }
+    const remaining = Math.max(0, DOWNLOAD_WAIT_ESTIMATE_SECONDS - elapsed);
+    if (remaining === 0) {
+      message.textContent = "Still waiting — this mom's-basement VPS is doing its best. The estimate has passed, so please hang in there.";
+      countdown.textContent = "Taking longer than estimated";
+    } else {
+      countdown.textContent = `Estimated time remaining: ${formatCountdown(remaining)}`;
+    }
+    entry.timer = setTimeout(update, 1000);
+  };
+  update();
+}
+
 function buildMediaCard(item, index) {
   const isVideo = item.type === "video";
   const card = document.createElement("article");
@@ -515,6 +586,7 @@ function buildMediaCard(item, index) {
     setTimeout(() => {
       dlBtn.innerHTML = orig;
     }, 1800);
+    if (isVideo) showDownloadNotice(card);
   });
   footer.appendChild(dlBtn);
   card.appendChild(footer);
