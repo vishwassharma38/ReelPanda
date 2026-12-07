@@ -12,7 +12,7 @@ const _isLocal = ["localhost", "127.0.0.1"].includes(window.location.hostname);
 const API_BASE = _isLocal ? "http://localhost:8000" : "";
 // Native download anchors expose no response timing to this page. Keep the
 // estimate and fallback lifetime configurable until server timings are available.
-const DOWNLOAD_WAIT_ESTIMATE_SECONDS = 40;
+const DOWNLOAD_WAIT_ESTIMATE_SECONDS = 30;
 const DOWNLOAD_NOTICE_MAX_SECONDS = 180;
 
 // ═══════════════════════════════════════════════════════
@@ -415,7 +415,8 @@ function renderResults(data) {
 function formatWaitEstimate(seconds) {
   const minutes = Math.floor(seconds / 60);
   const remainder = seconds % 60;
-  if (minutes && remainder) return `${minutes} minute${minutes === 1 ? "" : "s"} ${remainder} seconds`;
+  if (minutes && remainder)
+    return `${minutes} minute${minutes === 1 ? "" : "s"} ${remainder} seconds`;
   if (minutes) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
   return `${seconds} seconds`;
 }
@@ -445,7 +446,7 @@ function showDownloadNotice(card) {
   const countdown = document.createElement("span");
   countdown.className = "download-wait-countdown";
   const startedAt = Date.now();
-  message.textContent = `I'm super poor and running this VPS from my mom's basement. Please wait for ${formatWaitEstimate(DOWNLOAD_WAIT_ESTIMATE_SECONDS)}, or donate to support my life and help make this server faster.`;
+  message.textContent = `I'm running this VPS from my mom's basement. Please wait for ${formatWaitEstimate(DOWNLOAD_WAIT_ESTIMATE_SECONDS)}, or donate to support this project to make this server faster.`;
   notice.appendChild(message);
   notice.appendChild(countdown);
   card.appendChild(notice);
@@ -466,7 +467,8 @@ function showDownloadNotice(card) {
     }
     const remaining = Math.max(0, DOWNLOAD_WAIT_ESTIMATE_SECONDS - elapsed);
     if (remaining === 0) {
-      message.textContent = "Still waiting — this mom's-basement VPS is doing its best. The estimate has passed, so please hang in there.";
+      message.textContent =
+        "still waiting??... — this mom's-basement VPS is doing its best. The estimate has passed, so please hang in there.";
       countdown.textContent = "Taking longer than estimated";
     } else {
       countdown.textContent = `Estimated time remaining: ${formatCountdown(remaining)}`;
@@ -556,20 +558,30 @@ function buildMediaCard(item, index) {
   const isInstagramVideo = isVideo && isInstagramVideoSource(sourceUrl);
   const hasAudio = item.has_audio;
   const hasReliableCombinedSource = isVideo && item.url && hasAudio === true;
-  const hasReliableSeparateSources = isVideo && hasAudio === false && item.audio_url;
-  dlBtn.href = isInstagramVideo && !hasReliableCombinedSource && !hasReliableSeparateSources
-    ? buildInstagramDownloadUrl(
-        sourceUrl,
-        fileName,
-        item.original_index ?? index,
-      )
-    : isVideo && item.audio_url && (hasAudio === false || hasAudio == null)
-      ? buildAudioMergeUrl(item.url, item.audio_url, fileName, item.original_index ?? index)
-      : buildProxyUrl(item.url, fileName);
+  const hasReliableSeparateSources =
+    isVideo && hasAudio === false && item.audio_url;
+  dlBtn.href =
+    isInstagramVideo &&
+    !hasReliableCombinedSource &&
+    !hasReliableSeparateSources
+      ? buildInstagramDownloadUrl(
+          sourceUrl,
+          fileName,
+          item.original_index ?? index,
+        )
+      : isVideo && item.audio_url && (hasAudio === false || hasAudio == null)
+        ? buildAudioMergeUrl(
+            item.url,
+            item.audio_url,
+            fileName,
+            item.original_index ?? index,
+          )
+        : buildProxyUrl(item.url, fileName);
   // Video routes return their actual extension in Content-Disposition:
   // Instagram/merge return MP4, while the proxy uses the source content type.
   if (!isVideo) dlBtn.download = fileName;
-  else if (isInstagramVideo && !hasReliableCombinedSource) dlBtn.download = `${fileName}.mp4`;
+  else if (isInstagramVideo && !hasReliableCombinedSource)
+    dlBtn.download = `${fileName}.mp4`;
   dlBtn.rel = "noopener noreferrer";
   dlBtn.className = `dl-btn${isVideo ? "" : " photo-btn"}`;
   dlBtn.innerHTML = `
