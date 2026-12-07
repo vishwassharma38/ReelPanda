@@ -3,24 +3,40 @@
   "name": "reelpanda",
   "main": "./worker/index.mjs",
   "compatibility_date": "2026-12-03",
+
+  // Disable public Cloudflare development URLs.
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // Use only the official production domain.
+  "routes": [
+    {
+      "pattern": "reelpanda.online",
+      "custom_domain": true,
+    },
+  ],
+
   "assets": {
     "directory": "./frontend",
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
     "run_worker_first": ["/api", "/api/*", "/health", "/ping"],
   },
+
   "vars": {
-    // Production backend origins. Replace the Quick Tunnel URL with the named Tunnel origin later.
+    // Production backend origins.
     "HOME_API_ORIGIN": "https://home-api.reelpanda.online",
     "RENDER_API_ORIGIN": "https://reelpanda-api.onrender.com",
   },
+
   "previews": {
     "vars": {
-      // Preview deployments use the same temporary test backends for end-to-end validation.
+      // Keep existing preview backend configuration.
       "HOME_API_ORIGIN": "https://home-api.reelpanda.online",
       "RENDER_API_ORIGIN": "https://reelpanda-api.onrender.com",
     },
   },
+
   "observability": {
     "enabled": true,
     "logs": {
