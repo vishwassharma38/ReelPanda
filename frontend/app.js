@@ -468,7 +468,7 @@ function showDownloadNotice(card) {
     const remaining = Math.max(0, DOWNLOAD_WAIT_ESTIMATE_SECONDS - elapsed);
     if (remaining === 0) {
       message.textContent =
-        "still waiting??... — this mom's-basement VPS is doing its best. The estimate has passed, so please hang in there.";
+        "still waiting??... The estimate has passed, so please hang in there.";
       countdown.textContent = "Taking longer than estimated";
     } else {
       countdown.textContent = `Estimated time remaining: ${formatCountdown(remaining)}`;
