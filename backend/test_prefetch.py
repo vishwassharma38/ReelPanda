@@ -17,6 +17,7 @@ import main  # noqa: E402
 from instagram_download import (  # noqa: E402
     PreparedVideo,
     PrefetchAborted,
+    PrefetchIneligible,
     PrefetchSizeExceeded,
 )
 from prefetch import (  # noqa: E402
@@ -164,6 +165,30 @@ class PrefetchManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(os.path.exists(temp_dir))
         self.assertNotIn(decision.job.media_id, self.manager._jobs)
 
+    async def test_overlapping_user_downloads_do_not_double_cancel_or_leak_counts(self):
+        gate = threading.Event()
+        self.prepare.gate = gate
+        decision = await self.manager.request_prefetch(source_url=INSTAGRAM_URL, media_index=0)
+        await asyncio.sleep(0.05)
+        self.assertTrue(self.prepare.started.wait(1))
+
+        # Two real downloads (e.g. a merge and a proxy) can overlap.
+        self.manager.user_download_started(None)
+        self.manager.user_download_started(None)
+        self.assertEqual(self.manager._active_user_downloads, 2)
+        # No duplicate cancellation: the job is already cancelling.
+        self.assertTrue(decision.job.cancel_event.is_set())
+
+        skipped = await self.manager.request_prefetch(source_url=OTHER_INSTAGRAM_URL, media_index=0)
+        self.assertEqual(skipped.status, "skipped")
+        self.assertEqual(skipped.reason, "user_download_active")
+
+        await asyncio.wait_for(decision.job.done.wait(), 2)
+        self.manager.user_download_finished()
+        self.manager.user_download_finished()
+        self.assertEqual(self.manager._active_user_downloads, 0)
+        gate.set()
+
     async def test_ttl_expiry_removes_cached_entry(self):
         decision = await self.manager.request_prefetch(source_url=INSTAGRAM_URL, media_index=0)
         job = await self._wait_ready(decision)
@@ -186,6 +211,18 @@ class PrefetchManagerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(job.state, JobState.FAILED)
         self.assertEqual(job.error, "size_limit_exceeded")
+        self.assertFalse(os.path.exists(temp_dir))
+        self.assertNotIn(job.media_id, self.manager._jobs)
+
+    async def test_ineligible_carousel_fails_and_cleans_temp_directory(self):
+        self.prepare.fail = PrefetchIneligible("carousel is not single-media")
+        decision = await self.manager.request_prefetch(source_url=INSTAGRAM_URL, media_index=3)
+        temp_dir = decision.job.temp_dir
+        job = await self._wait_ready(decision)
+        await asyncio.sleep(0.05)
+
+        self.assertEqual(job.state, JobState.FAILED)
+        self.assertEqual(job.error, "ineligible_media")
         self.assertFalse(os.path.exists(temp_dir))
         self.assertNotIn(job.media_id, self.manager._jobs)
 
@@ -459,7 +496,250 @@ class FrontendPrefetchWiringTests(unittest.TestCase):
         self.assertIn("function selectDownloadStrategy(", self.app_js)
         self.assertIn("buildInstagramDownloadUrl(", self.app_js)
         self.assertIn("buildAudioMergeUrl(", self.app_js)
-        self.assertIn("buildProxyUrl(item.url, fileName)", self.app_js)
+        # Explicit proxy downloads mark intent; preview calls do not.
+        self.assertIn("buildProxyUrl(item.url, fileName, true)", self.app_js)
+        self.assertIn('params.set("download", "1")', self.app_js)
+        # Preview video and photo thumbnails keep the plain preview URL.
+        self.assertIn("source.src = buildProxyUrl(item.url)", self.app_js)
+        self.assertIn("img.src = buildProxyUrl(item.url)", self.app_js)
+
+
+class UserDownloadTurnTests(unittest.TestCase):
+    def test_begin_and_end_are_idempotent(self):
+        manager = mock.Mock()
+        with mock.patch.object(main, "prefetch_manager", manager):
+            turn = main._UserDownloadTurn("media")
+            turn.begin()
+            turn.begin()
+            manager.user_download_started.assert_called_once_with("media")
+
+            turn.end()
+            turn.end()
+            manager.user_download_finished.assert_called_once()
+
+    def test_handoff_defers_release_to_background_task(self):
+        manager = mock.Mock()
+        with mock.patch.object(main, "prefetch_manager", manager):
+            turn = main._UserDownloadTurn("media")
+            turn.begin()
+            turn.hand_to_background()
+            # The route's finally block must not release a streaming response.
+            turn.end()
+            manager.user_download_finished.assert_not_called()
+
+            turn.release()
+            turn.release()
+            manager.user_download_finished.assert_called_once()
+
+    def test_priority_failures_never_raise(self):
+        manager = mock.Mock()
+        manager.user_download_started.side_effect = RuntimeError("boom")
+        manager.user_download_finished.side_effect = RuntimeError("boom")
+        with mock.patch.object(main, "prefetch_manager", manager):
+            turn = main._UserDownloadTurn()
+            turn.begin()
+            turn.end()
+            turn.release()
+
+
+class UserDownloadPriorityRouteTests(unittest.IsolatedAsyncioTestCase):
+    def _proxy_client(self, status=200, headers=None):
+        class FakeResponse:
+            def __init__(self):
+                self.status_code = status
+                self.headers = headers or {
+                    "content-type": "video/mp4",
+                    "content-length": "3",
+                }
+                self.closed = False
+
+            async def aiter_raw(self, chunk_size):
+                yield b"abc"
+
+            async def aclose(self):
+                self.closed = True
+
+        class FakeClient:
+            def __init__(self):
+                self.response = FakeResponse()
+                self.closed = False
+
+            def build_request(self, *_args, **_kwargs):
+                return object()
+
+            async def send(self, *_args, **_kwargs):
+                return self.response
+
+            async def aclose(self):
+                self.closed = True
+
+        return FakeClient()
+
+    async def _consume(self, response):
+        stream = response.body_iterator
+        self.assertEqual(await anext(stream), b"abc")
+        await stream.aclose()
+        await response.background()
+
+    async def test_instagram_download_triggers_priority(self):
+        manager = mock.Mock()
+        manager.media_id.return_value = "media"
+        manager.try_acquire_ready.return_value = None
+        manager.get_active_job.return_value = None
+        root = tempfile.mkdtemp(prefix="reelpanda-priority-instagram-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+
+        def fake_pipeline(source_url, media_index, temp_root, **kwargs):
+            path = os.path.join(temp_root, "video.mp4")
+            with open(path, "wb") as handle:
+                handle.write(b"video")
+            return PreparedVideo(path=path, has_audio=True, size_bytes=5)
+
+        with mock.patch.object(main, "prefetch_manager", manager), \
+             mock.patch.object(main, "_prepare_instagram_video", side_effect=fake_pipeline), \
+             mock.patch.object(main.shutil, "which", return_value="ffprobe"), \
+             mock.patch.object(main.tempfile, "mkdtemp", return_value=root):
+            response = await main.download_instagram(INSTAGRAM_URL, "clip.mp4", 0)
+            manager.user_download_started.assert_called_once_with("media")
+            await response.background()
+
+        manager.user_download_finished.assert_called_once()
+
+    async def test_invalid_instagram_request_does_not_trigger_priority(self):
+        manager = mock.Mock()
+        with mock.patch.object(main, "prefetch_manager", manager):
+            with self.assertRaises(main.HTTPException):
+                await main.download_instagram("https://example.com/reel/abc123", None, 0)
+        manager.user_download_started.assert_not_called()
+
+    async def test_merge_download_triggers_priority_and_releases(self):
+        manager = mock.Mock()
+        root = tempfile.mkdtemp(prefix="reelpanda-priority-merge-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+
+        def fake_run(command, **_kwargs):
+            with open(command[-1], "wb") as handle:
+                handle.write(b"merged")
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(main, "prefetch_manager", manager), \
+             mock.patch.object(main.shutil, "which", return_value="ffmpeg"), \
+             mock.patch.object(main.tempfile, "mkdtemp", return_value=root), \
+             mock.patch.object(main.subprocess, "run", side_effect=fake_run):
+            response = await main.download_merge(
+                "https://video.cdninstagram.com/v.mp4",
+                "https://audio.cdninstagram.com/a.m4a",
+                "clip.mp4",
+                None,
+                0,
+            )
+            manager.user_download_started.assert_called_once_with(None)
+            await response.background()
+
+        manager.user_download_finished.assert_called_once()
+
+    async def test_invalid_merge_request_does_not_trigger_priority(self):
+        manager = mock.Mock()
+        with mock.patch.object(main, "prefetch_manager", manager):
+            with self.assertRaises(main.HTTPException):
+                await main.download_merge(
+                    "http://127.0.0.1/video.mp4",
+                    "http://127.0.0.1/audio.m4a",
+                    None,
+                    None,
+                    0,
+                )
+        manager.user_download_started.assert_not_called()
+
+    async def test_explicit_proxy_download_triggers_priority(self):
+        manager = mock.Mock()
+        client = self._proxy_client()
+        with mock.patch.object(main, "prefetch_manager", manager), \
+             mock.patch.object(main.httpx, "AsyncClient", return_value=client):
+            response = await main.download_proxy(
+                mock.Mock(headers={"range": "bytes=0-2"}),
+                "https://video.cdninstagram.com/media.mp4",
+                "clip.mp4",
+                "https://www.instagram.com/reel/abc123/",
+                True,
+            )
+            manager.user_download_started.assert_called_once_with(None)
+            await self._consume(response)
+        manager.user_download_finished.assert_called_once()
+
+    async def test_preview_proxy_and_range_requests_do_not_trigger_priority(self):
+        manager = mock.Mock()
+        for headers in ({}, {"range": "bytes=0-2"}):
+            with self.subTest(headers=headers):
+                client = self._proxy_client()
+                with mock.patch.object(main, "prefetch_manager", manager), \
+                     mock.patch.object(main.httpx, "AsyncClient", return_value=client):
+                    response = await main.download_proxy(
+                        mock.Mock(headers=headers),
+                        "https://video.cdninstagram.com/media.mp4",
+                        None,
+                        "https://www.instagram.com/reel/abc123/",
+                        False,
+                    )
+                    manager.user_download_started.assert_not_called()
+                    await self._consume(response)
+        manager.user_download_finished.assert_not_called()
+
+    async def test_invalid_proxy_request_does_not_trigger_priority(self):
+        manager = mock.Mock()
+        with mock.patch.object(main, "prefetch_manager", manager):
+            with self.assertRaises(main.HTTPException):
+                await main.download_proxy(
+                    mock.Mock(headers={}),
+                    "http://127.0.0.1/media.mp4",
+                    None,
+                    None,
+                    True,
+                )
+        manager.user_download_started.assert_not_called()
+
+    async def test_preview_metadata_request_does_not_trigger_priority(self):
+        manager = mock.Mock()
+        info = {
+            "id": "abc",
+            "title": "preview",
+            "formats": [{
+                "url": "https://video.cdninstagram.com/media.mp4",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "ext": "mp4",
+                "protocol": "https",
+            }],
+        }
+        with mock.patch.object(main, "prefetch_manager", manager), \
+             mock.patch.object(main, "run_yt_dlp", return_value=info):
+            await main.fetch_info(main.FetchRequest(url=INSTAGRAM_URL))
+        manager.user_download_started.assert_not_called()
+
+
+class PrefetchEndpointPriorityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_prefetch_request_does_not_trigger_user_priority(self):
+        root = tempfile.mkdtemp(prefix="reelpanda-prefetch-priority-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        prepare = FakePrepare()
+        manager = PrefetchManager(
+            prepare,
+            settings=make_settings(),
+            temp_root=root,
+            shutdown_timeout_seconds=2,
+        )
+        await manager.startup()
+        self.addAsyncCleanup(manager.shutdown)
+
+        with mock.patch.object(main, "prefetch_manager", manager), \
+             mock.patch.object(main.shutil, "which", return_value="ffprobe"), \
+             mock.patch.object(manager, "user_download_started") as started:
+            response = await main.prefetch_instagram(
+                main.PrefetchRequest(source_url=INSTAGRAM_URL, media_index=0)
+            )
+            self.assertEqual(response.status_code, 202)
+            started.assert_not_called()
+            await asyncio.wait_for(next(iter(manager._jobs.values())).done.wait(), 2)
 
 
 if __name__ == "__main__":

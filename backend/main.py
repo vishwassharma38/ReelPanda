@@ -842,6 +842,58 @@ prefetch_manager = PrefetchManager(
 )
 
 
+class _UserDownloadTurn:
+    """
+    Owns one user-download priority notification for a single route invocation.
+
+    ``begin()`` is idempotent. A streaming response calls ``hand_to_background``
+    so its route-level ``finally`` block does not release early; the response
+    background task then calls ``release()``. Every error path calls ``end()``
+    so the priority count is always released exactly once. Failures here are
+    logged but never allowed to break a download.
+    """
+
+    def __init__(self, media_id: Optional[str] = None) -> None:
+        self._media_id = media_id
+        self._owned = False
+        self._handed_off = False
+
+    def begin(self) -> None:
+        if self._owned or self._handed_off:
+            return
+        try:
+            prefetch_manager.user_download_started(self._media_id)
+        except Exception:  # noqa: BLE001 - priority is best effort
+            logger.warning("[prefetch] could not start user-download priority", exc_info=True)
+            return
+        self._owned = True
+
+    def hand_to_background(self) -> None:
+        # Ownership moves to the response background task. Keep ``_owned`` set
+        # so that the task can release the count once the body has streamed.
+        self._handed_off = True
+
+    def end(self) -> None:
+        """Release on a synchronous error path, unless the body was handed off."""
+        if self._handed_off:
+            return
+        self._release()
+
+    def release(self) -> None:
+        """Release from the response background task; safe to call repeatedly."""
+        self._handed_off = False
+        self._release()
+
+    def _release(self) -> None:
+        if not self._owned:
+            return
+        self._owned = False
+        try:
+            prefetch_manager.user_download_finished()
+        except Exception:  # noqa: BLE001 - priority is best effort
+            logger.warning("[prefetch] could not finish user-download priority", exc_info=True)
+
+
 @app.on_event("startup")
 async def start_prefetch_manager() -> None:
     await prefetch_manager.startup()
@@ -1120,18 +1172,24 @@ async def prefetch_instagram(payload: PrefetchRequest):
     )
 
 
-async def _release_prefetched_job(job) -> None:
-    """Response background hook: release the reader lease, then clean up."""
+async def _release_prefetched_job(job, turn: "_UserDownloadTurn") -> None:
+    """Response background hook: release the reader lease, then the turn."""
     try:
         await prefetch_manager.release(job)
     finally:
-        prefetch_manager.user_download_finished()
+        turn.release()
 
 
-async def _finish_fallback_download(temp_root: str) -> None:
+async def _finish_fallback_download(turn: "_UserDownloadTurn", temp_root: str) -> None:
     """Response background hook for a normal (non-prefetched) download."""
-    prefetch_manager.user_download_finished()
+    turn.release()
     await asyncio.to_thread(shutil.rmtree, temp_root, ignore_errors=True)
+
+
+def _finish_merge_download(turn: "_UserDownloadTurn", temp_dir: str) -> None:
+    """Response background hook for an FFmpeg merge download."""
+    turn.release()
+    shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @app.get("/api/download-instagram")
@@ -1177,23 +1235,7 @@ async def download_instagram(
 
     request_started = time.perf_counter()
     media_id = prefetch_manager.media_id(normalized_url, media_index)
-    user_turn_owned = False
-
-    def begin_user_turn() -> None:
-        nonlocal user_turn_owned
-        if not user_turn_owned:
-            prefetch_manager.user_download_started(media_id)
-            user_turn_owned = True
-
-    def hand_user_turn_to_background() -> None:
-        nonlocal user_turn_owned
-        user_turn_owned = False
-
-    def end_user_turn() -> None:
-        nonlocal user_turn_owned
-        if user_turn_owned:
-            prefetch_manager.user_download_finished()
-            user_turn_owned = False
+    turn = _UserDownloadTurn(media_id)
 
     def prefetched_response(job) -> FileResponse:
         logger.info(
@@ -1208,7 +1250,7 @@ async def download_instagram(
             media_type=mimetypes.guess_type(job.video_path)[0] or "video/mp4",
             filename=output_name,
             headers={"X-ReelPanda-Audio-Available": "true" if job.has_audio else "false"},
-            background=BackgroundTask(_release_prefetched_job, job),
+            background=BackgroundTask(_release_prefetched_job, job, turn),
         )
 
     try:
@@ -1219,15 +1261,15 @@ async def download_instagram(
             logger.warning("[prefetch] ready lookup failed; using normal pipeline: %s", exc)
             ready_job = None
         if ready_job is not None:
-            begin_user_turn()
+            turn.begin()
             response = prefetched_response(ready_job)
-            hand_user_turn_to_background()
+            turn.hand_to_background()
             return response
 
         # ── Case B: a matching prefetch is still running ──
         active_job = prefetch_manager.get_active_job(media_id)
         if active_job is not None:
-            begin_user_turn()
+            turn.begin()
             wait_started = time.perf_counter()
             logger.info(
                 "[prefetch] download request waiting for running job job=%s media_index=%d",
@@ -1248,7 +1290,7 @@ async def download_instagram(
                     wait_ms,
                 )
                 response = prefetched_response(ready_job)
-                hand_user_turn_to_background()
+                turn.hand_to_background()
                 return response
             logger.info(
                 "[prefetch] cache miss after waiting job=%s wait_ms=%.1f; using normal pipeline",
@@ -1258,7 +1300,7 @@ async def download_instagram(
 
         # ── Cases C/D/E: no usable entry on this backend ──
         # Keep the user turn active so unrelated speculative work is paused.
-        begin_user_turn()
+        turn.begin()
         temp_root = tempfile.mkdtemp(prefix="reelpanda-instagram-")
         try:
             result = await asyncio.to_thread(
@@ -1285,9 +1327,9 @@ async def download_instagram(
             media_type=mimetypes.guess_type(result.path)[0] or "video/mp4",
             filename=output_name,
             headers={"X-ReelPanda-Audio-Available": "true" if result.has_audio else "false"},
-            background=BackgroundTask(_finish_fallback_download, temp_root),
+            background=BackgroundTask(_finish_fallback_download, turn, temp_root),
         )
-        hand_user_turn_to_background()
+        turn.hand_to_background()
         return response
 
     except HTTPException:
@@ -1298,7 +1340,7 @@ async def download_instagram(
         logger.error("Instagram download pipeline failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail="Instagram video processing failed unexpectedly.")
     finally:
-        end_user_turn()
+        turn.end()
 
 
 @app.get("/api/download-merge")
@@ -1347,6 +1389,11 @@ async def download_merge(
     temp_dir = tempfile.mkdtemp(prefix="reelpanda-merge-")
     output_path = os.path.join(temp_dir, "merged.mp4")
     max_output_bytes = int(os.getenv("MAX_MERGE_OUTPUT_BYTES", str(512 * 1024 * 1024)))
+
+    # This route is only reached from the explicit merge download button, so a
+    # validated request is a real user download. Apply priority before FFmpeg.
+    turn = _UserDownloadTurn()
+    turn.begin()
 
     base_command = [
         ffmpeg,
@@ -1432,26 +1479,33 @@ async def download_merge(
                     })
                     logger.info("[download] strategy=yt_dlp_fallback reason=merge_upstream_failure")
                     shutil.rmtree(temp_dir, ignore_errors=True)
+                    # The redirected Instagram route takes its own turn.
+                    turn.end()
                     return RedirectResponse(f"/api/download-instagram?{fallback_params}", status_code=307)
             raise HTTPException(
                 status_code=502,
                 detail="The video and audio streams were retrieved, but could not be combined into an MP4.",
             )
 
-        return FileResponse(
+        response = FileResponse(
             output_path,
             media_type="video/mp4",
             filename=output_name,
-            background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
+            background=BackgroundTask(_finish_merge_download, turn, temp_dir),
         )
+        turn.hand_to_background()
+        return response
 
     except HTTPException:
+        turn.end()
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
     except subprocess.TimeoutExpired:
+        turn.end()
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise HTTPException(status_code=504, detail="Combining the audio and video streams took too long.")
     except Exception as exc:
+        turn.end()
         shutil.rmtree(temp_dir, ignore_errors=True)
         logger.error("Unexpected audio merge failure: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail="Something went wrong while combining the audio and video streams.")
@@ -1463,14 +1517,22 @@ async def download_proxy(
     media_url: str = Query(..., description="Direct media URL to proxy-stream to client"),
     filename: Optional[str] = Query(None, description="Override filename for download"),
     source_url: Optional[str] = Query(None, description="Original source URL for referer"),
+    download: bool = Query(False, description="Set only when the client explicitly downloads this media"),
 ):
     """
     Proxy-stream a remote media file to the client.
     Spoofs browser headers to bypass CORS, referer checks, and signed URL restrictions.
     Supports HTTP Range requests so video players can scrub and buffer correctly.
+
+    The same endpoint serves the preview video element, so user-download
+    priority is applied only when the request explicitly marks download intent.
     """
     if not _is_trusted_media_url(media_url):
         raise HTTPException(status_code=400, detail="Media URL host is not supported.")
+
+    # Preview playback (including Range requests) omits download intent and
+    # must never cancel speculative work.
+    turn = _UserDownloadTurn()
 
     # Build platform-specific referer dynamically
     referer = "https://www.instagram.com/"
@@ -1494,6 +1556,10 @@ async def download_proxy(
     started = time.perf_counter()
     client = httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(30.0, read=120.0))
     response = None
+    # Apply priority only for an explicit download, immediately before the
+    # upstream request begins.
+    if download:
+        turn.begin()
     try:
         current_url = media_url
         for _ in range(6):
@@ -1524,6 +1590,8 @@ async def download_proxy(
                 if _is_supported_instagram_video_url(normalized_source):
                     fallback_params = urllib.parse.urlencode({"source_url": normalized_source, "filename": filename or "ReelPanda_Video.mp4"})
                     logger.info("[download] strategy=yt_dlp_fallback reason=proxy_upstream_%d", response.status_code)
+                    # The redirected Instagram route takes its own turn.
+                    turn.end()
                     return RedirectResponse(f"/api/download-instagram?{fallback_params}", status_code=307)
             raise HTTPException(
                 status_code=response.status_code,
@@ -1572,24 +1640,35 @@ async def download_proxy(
             await client.aclose()
             raise HTTPException(status_code=502, detail="Media server returned an invalid range response.")
 
-        return StreamingResponse(
+        result = StreamingResponse(
             streamer(),
             status_code=response.status_code,
             media_type=content_type,
             headers=resp_headers,
+            background=BackgroundTask(turn.release),
         )
+        turn.hand_to_background()
+        return result
 
     except HTTPException:
+        turn.end()
         if response is not None:
             await response.aclose()
         await client.aclose()
         raise
     except httpx.RequestError:
+        turn.end()
         if response is not None:
             await response.aclose()
         await client.aclose()
         logger.warning("[download] strategy=direct_proxy upstream_error elapsed_ms=%.1f", (time.perf_counter() - started) * 1000)
         raise HTTPException(status_code=502, detail="Failed to reach media server.")
+    except Exception:
+        turn.end()
+        if response is not None:
+            await response.aclose()
+        await client.aclose()
+        raise
 
 
 @app.api_route("/ping", methods=["GET", "HEAD"])

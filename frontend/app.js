@@ -609,9 +609,12 @@ function buildMediaCard(item, index) {
 // ═══════════════════════════════════════════════════════
 // PROXY URL
 // ═══════════════════════════════════════════════════════
-function buildProxyUrl(mediaUrl, filename) {
+function buildProxyUrl(mediaUrl, filename, downloadIntent = false) {
   const params = new URLSearchParams({ media_url: mediaUrl });
   if (filename) params.set("filename", filename);
+  // Preview playback and preview thumbnails omit this flag; only the explicit
+  // Download button sets it so the backend can prioritize real downloads.
+  if (downloadIntent) params.set("download", "1");
   const input = getActiveInput();
   const sourceUrl = input ? input.value.trim() : "";
   if (sourceUrl) params.set("source_url", sourceUrl);
@@ -710,7 +713,7 @@ function selectDownloadStrategy(item, sourceUrl, index) {
 
   return {
     mode: DOWNLOAD_STRATEGY.PROXY,
-    href: buildProxyUrl(item.url, fileName),
+    href: buildProxyUrl(item.url, fileName, true),
     fileName,
     hasReliableCombinedSource,
   };

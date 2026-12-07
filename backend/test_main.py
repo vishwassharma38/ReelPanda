@@ -4,6 +4,7 @@ import copy
 import asyncio
 import json
 import os
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -15,6 +16,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import yt_dlp  # noqa: E402
 
 import main  # noqa: E402
+from instagram_download import (  # noqa: E402
+    PreparedVideo,
+    PrefetchIneligible,
+    PrefetchSizeExceeded,
+    _AggregateSizeGuard,
+    prepare_instagram_video,
+)
 
 
 class FakeYoutubeDL:
@@ -610,6 +618,309 @@ class ProxyStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 400)
         self.assertTrue(client.response.closed)
         self.assertTrue(client.closed)
+
+
+VALID_MEDIA_PROBE = json.dumps(
+    {"streams": [{"codec_type": "video"}, {"codec_type": "audio"}]}
+)
+
+
+def _ydl_factory(extract):
+    """Build a fake YoutubeDL whose extract_info delegates to ``extract``."""
+
+    class FakeDL:
+        instances = []
+
+        def __init__(self, opts):
+            self.opts = copy.deepcopy(opts)
+            FakeDL.instances.append(self.opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def extract_info(self, _url, download=False):
+            return extract(self)
+
+    return FakeDL
+
+
+class AggregateSizeGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="reelpanda-size-guard-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def _write(self, name, size):
+        path = os.path.join(self.root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(b"x" * size)
+        return path
+
+    def test_one_file_exceeding_the_limit_is_rejected(self):
+        self._write("video.mp4", 150)
+        guard = _AggregateSizeGuard(self.root, 100)
+        with self.assertRaises(PrefetchSizeExceeded):
+            guard.check()
+
+    def test_multiple_files_below_limit_but_aggregate_over_limit(self):
+        self._write("video.mp4", 60)
+        self._write("audio.m4a", 60)
+        guard = _AggregateSizeGuard(self.root, 100)
+        self.assertEqual(guard.total(), 120)
+        with self.assertRaises(PrefetchSizeExceeded):
+            guard.check()
+
+    def test_representative_separate_av_components_exceed_aggregate(self):
+        mib = 1024 * 1024
+        guard = _AggregateSizeGuard(self.root, 512 * mib)
+        guard.note({"filename": "video.mp4", "downloaded_bytes": 400 * mib})
+        guard.note({"filename": "audio.m4a", "downloaded_bytes": 200 * mib})
+        self.assertEqual(guard.total(), 600 * mib)
+        with self.assertRaises(PrefetchSizeExceeded):
+            guard.check()
+
+    def test_repeated_progress_for_same_file_is_not_double_counted(self):
+        guard = _AggregateSizeGuard(self.root, 250)
+        for value in (100, 200, 300):
+            guard.note({"filename": "video.mp4", "downloaded_bytes": value})
+        self.assertEqual(guard.total(), 300)
+
+    def test_separate_component_progress_is_combined(self):
+        guard = _AggregateSizeGuard(self.root, 250)
+        guard.note({"filename": "video.mp4", "downloaded_bytes": 150})
+        guard.note({"filename": "audio.m4a", "downloaded_bytes": 150})
+        self.assertEqual(guard.total(), 300)
+        with self.assertRaises(PrefetchSizeExceeded):
+            guard.check()
+
+    def test_unknown_or_missing_estimates_are_ignored(self):
+        guard = _AggregateSizeGuard(self.root, 100)
+        guard.note({"filename": "video.mp4", "downloaded_bytes": None})
+        guard.note({"filename": "video.mp4", "downloaded_bytes": "unknown"})
+        guard.note({"downloaded_bytes": 500})
+        guard.note({})
+        self.assertEqual(guard.total(), 0)
+        guard.check()
+
+    def test_part_rename_transition_is_not_double_counted(self):
+        guard = _AggregateSizeGuard(self.root, 1000)
+        guard.note({"filename": "video.mp4.part", "downloaded_bytes": 100})
+        guard.note({"filename": "video.mp4", "downloaded_bytes": 100})
+        self.assertEqual(guard.total(), 100)
+
+    def test_boundary_is_allowed_and_one_byte_over_is_rejected(self):
+        self._write("video.mp4", 100)
+        guard = _AggregateSizeGuard(self.root, 100)
+        guard.check()
+        self._write("extra.bin", 1)
+        with self.assertRaises(PrefetchSizeExceeded):
+            guard.check()
+
+    def test_two_concurrent_jobs_have_independent_accounting(self):
+        other_root = tempfile.mkdtemp(prefix="reelpanda-size-guard-other-")
+        self.addCleanup(shutil.rmtree, other_root, ignore_errors=True)
+        first = _AggregateSizeGuard(self.root, 1000)
+        second = _AggregateSizeGuard(other_root, 1000)
+        first.note({"filename": os.path.join(self.root, "v.mp4"), "downloaded_bytes": 700})
+        second.note({"filename": os.path.join(other_root, "v.mp4"), "downloaded_bytes": 20})
+        self.assertEqual(first.total(), 700)
+        self.assertEqual(second.total(), 20)
+        second.check()
+
+    def test_disabled_guard_is_a_noop(self):
+        guard = _AggregateSizeGuard(self.root, None)
+        guard.note({"filename": "video.mp4", "downloaded_bytes": 10 * 1024 * 1024})
+        guard.check()
+        self.assertEqual(guard.total(), 0)
+
+
+class InstagramPipelineSizeTests(unittest.TestCase):
+    instagram_url = "https://www.instagram.com/reel/abc123/"
+
+    def _prepare(self, fake_ydl, *, max_bytes, media_index=0):
+        root = tempfile.mkdtemp(prefix="reelpanda-pipeline-size-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with mock.patch.object(main.yt_dlp, "YoutubeDL", fake_ydl), \
+             mock.patch.object(
+                 main.subprocess,
+                 "run",
+                 return_value=mock.Mock(
+                     returncode=0, stdout=VALID_MEDIA_PROBE, stderr=""
+                 ),
+             ):
+            return prepare_instagram_video(
+                self.instagram_url,
+                media_index,
+                root,
+                ydl_opts_base=main.YDL_OPTS_BASE,
+                ffprobe_path="ffprobe",
+                max_bytes=max_bytes,
+            )
+
+    def test_progress_crossing_aggregate_limit_aborts_without_retry(self):
+        calls = []
+
+        def extract(fake):
+            calls.append(1)
+            target = os.path.join(os.path.dirname(fake.opts["outtmpl"]), "stream.mp4")
+            try:
+                fake.opts["progress_hooks"][0]({
+                    "status": "downloading",
+                    "filename": target,
+                    "downloaded_bytes": 150,
+                    "info_dict": {"format_id": "v"},
+                })
+            except Exception:
+                # Match yt-dlp wrapping a progress-hook failure.
+                raise yt_dlp.utils.DownloadError("progress hook failed")
+            return {"filepath": target}
+
+        fake = _ydl_factory(extract)
+        with self.assertRaises(PrefetchSizeExceeded):
+            self._prepare(fake, max_bytes=100)
+        self.assertEqual(len(calls), 1)
+
+    def test_postprocessing_peak_is_checked_before_merging(self):
+        def extract(fake):
+            directory = os.path.dirname(fake.opts["outtmpl"])
+            os.makedirs(directory, exist_ok=True)
+            for name, size in (("video.mp4", 60), ("audio.m4a", 60)):
+                with open(os.path.join(directory, name), "wb") as handle:
+                    handle.write(b"x" * size)
+            try:
+                fake.opts["postprocessor_hooks"][0]({"status": "started"})
+            except Exception:
+                raise yt_dlp.utils.DownloadError("postprocessor hook failed")
+            return {"filepath": os.path.join(directory, "video.mp4")}
+
+        fake = _ydl_factory(extract)
+        with self.assertRaises(PrefetchSizeExceeded):
+            self._prepare(fake, max_bytes=100)
+        self.assertIn("postprocessor_hooks", fake.instances[0])
+
+    def test_final_prepared_video_size_check_still_applies(self):
+        def extract(fake):
+            directory = os.path.dirname(fake.opts["outtmpl"])
+            os.makedirs(directory, exist_ok=True)
+            path = os.path.join(directory, "video.mp4")
+            with open(path, "wb") as handle:
+                handle.write(b"x" * 150)
+            return {"filepath": path}
+
+        fake = _ydl_factory(extract)
+        with self.assertRaises(PrefetchSizeExceeded):
+            self._prepare(fake, max_bytes=100)
+
+    def test_normal_download_does_not_add_speculative_options_or_limits(self):
+        def extract(fake):
+            self.assertNotIn("match_filter", fake.opts)
+            self.assertNotIn("postprocessor_hooks", fake.opts)
+            directory = os.path.dirname(fake.opts["outtmpl"])
+            os.makedirs(directory, exist_ok=True)
+            path = os.path.join(directory, "video.mp4")
+            with open(path, "wb") as handle:
+                handle.write(b"x" * 150)
+            return {"filepath": path}
+
+        fake = _ydl_factory(extract)
+        result = self._prepare(fake, max_bytes=None)
+        self.assertIsInstance(result, PreparedVideo)
+        self.assertTrue(result.has_audio)
+
+
+class InstagramPipelineEligibilityTests(unittest.TestCase):
+    instagram_url = "https://www.instagram.com/reel/abc123/"
+
+    def _prepare(self, fake_ydl, *, max_bytes, media_index=0):
+        root = tempfile.mkdtemp(prefix="reelpanda-pipeline-eligible-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with mock.patch.object(main.yt_dlp, "YoutubeDL", fake_ydl), \
+             mock.patch.object(
+                 main.subprocess,
+                 "run",
+                 return_value=mock.Mock(
+                     returncode=0, stdout=VALID_MEDIA_PROBE, stderr=""
+                 ),
+             ):
+            return prepare_instagram_video(
+                self.instagram_url,
+                media_index,
+                root,
+                ydl_opts_base=main.YDL_OPTS_BASE,
+                ffprobe_path="ffprobe",
+                max_bytes=max_bytes,
+            )
+
+    def test_single_media_video_remains_eligible(self):
+        reasons = []
+
+        def extract(fake):
+            reasons.append(fake.opts["match_filter"](
+                {"id": "v1", "formats": [{"vcodec": "avc1", "acodec": "mp4a"}]},
+                incomplete=False,
+            ))
+            directory = os.path.dirname(fake.opts["outtmpl"])
+            os.makedirs(directory, exist_ok=True)
+            path = os.path.join(directory, "video.mp4")
+            with open(path, "wb") as handle:
+                handle.write(b"video")
+            return {"filepath": path}
+
+        fake = _ydl_factory(extract)
+        result = self._prepare(fake, max_bytes=1024)
+        self.assertIsNone(reasons[0])
+        self.assertIsInstance(result, PreparedVideo)
+        self.assertEqual(len(fake.instances), 1)
+
+    def test_carousel_is_rejected_even_with_caller_media_index(self):
+        for media_index in (0, 3):
+            with self.subTest(media_index=media_index):
+                def extract(fake):
+                    reason = fake.opts["match_filter"](
+                        {"playlist_id": "abc", "playlist": "Post by someone"},
+                        incomplete=True,
+                    )
+                    self.assertIsNotNone(reason)
+                    return {"_type": "playlist", "id": "abc", "entries": []}
+
+                fake = _ydl_factory(extract)
+                with self.assertRaises(PrefetchIneligible):
+                    self._prepare(fake, max_bytes=1024, media_index=media_index)
+                # Rejected before any media download and without a second
+                # extraction attempt.
+                self.assertEqual(len(fake.instances), 1)
+
+    def test_inconclusive_metadata_does_not_crash_and_stays_safe(self):
+        def extract(fake):
+            reason = fake.opts["match_filter"]({"id": "v1"}, incomplete=False)
+            self.assertIsNone(reason)
+            directory = os.path.dirname(fake.opts["outtmpl"])
+            os.makedirs(directory, exist_ok=True)
+            path = os.path.join(directory, "video.mp4")
+            with open(path, "wb") as handle:
+                handle.write(b"video")
+            return {"filepath": path}
+
+        fake = _ydl_factory(extract)
+        result = self._prepare(fake, max_bytes=1024)
+        self.assertIsInstance(result, PreparedVideo)
+
+    def test_normal_download_does_not_apply_prefetch_eligibility_filter(self):
+        def extract(fake):
+            self.assertNotIn("match_filter", fake.opts)
+            directory = os.path.dirname(fake.opts["outtmpl"])
+            os.makedirs(directory, exist_ok=True)
+            path = os.path.join(directory, "video.mp4")
+            with open(path, "wb") as handle:
+                handle.write(b"video")
+            return {"_type": "playlist", "filepath": path, "entries": []}
+
+        fake = _ydl_factory(extract)
+        result = self._prepare(fake, max_bytes=None)
+        self.assertIsInstance(result, PreparedVideo)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,10 @@ class PrefetchSizeExceeded(PrefetchAborted):
     """A speculative download exceeded the configured size budget."""
 
 
+class PrefetchIneligible(InstagramDownloadError):
+    """The post is not a verified single-media item suitable for prefetch."""
+
+
 @dataclass
 class PreparedVideo:
     """A verified MP4/other video file on local disk."""
@@ -156,6 +160,93 @@ def _enforce_size(value, max_bytes: Optional[int], label: str) -> None:
         raise PrefetchSizeExceeded(f"{label} exceeds the configured prefetch size limit")
 
 
+def _progress_file_key(event: dict) -> Optional[str]:
+    """
+    Return a stable identity for the file a progress event is writing.
+
+    yt-dlp reports cumulative ``downloaded_bytes`` per stream, so the same
+    file must always map to the same key. The ``.part`` suffix is stripped so
+    a transition from a temporary part file to its final name does not create a
+    second accounting entry.
+    """
+    info_dict = event.get("info_dict") or {}
+    for value in (
+        event.get("filename"),
+        info_dict.get("filepath"),
+        info_dict.get("_filename"),
+        info_dict.get("filename"),
+    ):
+        if value:
+            path = os.path.normcase(os.path.abspath(str(value)))
+            return path[:-5] if path.endswith(".part") else path
+    format_id = info_dict.get("format_id")
+    if format_id:
+        return f"fmt:{format_id}"
+    return None
+
+
+class _AggregateSizeGuard:
+    """
+    Track the combined temporary footprint of one speculative job.
+
+    Accounting is job-scoped: the guard is created per preparation call and
+    only inspects that job's temporary root, so concurrent jobs cannot affect
+    one another. Per-file progress maxima are combined with the real on-disk
+    footprint, which keeps separate audio/video components from passing the
+    limit independently.
+    """
+
+    def __init__(self, root: str, max_bytes: Optional[int]) -> None:
+        self._root = root
+        self._max_bytes = max_bytes
+        self._progress: dict[str, int] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return self._max_bytes is not None
+
+    def note(self, event: dict) -> None:
+        if not self.enabled:
+            return
+        value = event.get("downloaded_bytes")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return
+        key = _progress_file_key(event)
+        if key is None:
+            return
+        size = max(0, int(value))
+        if size > self._progress.get(key, 0):
+            self._progress[key] = size
+
+    def _disk_bytes(self) -> int:
+        total = 0
+        for dirpath, _dirnames, filenames in os.walk(self._root):
+            for name in filenames:
+                path = os.path.join(dirpath, name)
+                try:
+                    if os.path.isfile(path):
+                        total += os.path.getsize(path)
+                except OSError:
+                    continue
+        return total
+
+    def total(self) -> int:
+        if not self.enabled:
+            return 0
+        # Progress values can lead the bytes actually flushed to disk, while
+        # the on-disk scan is authoritative for completed components and
+        # post-processing artifacts. The larger value is the real peak.
+        return max(self._disk_bytes(), sum(self._progress.values()))
+
+    def check(self, label: str = "Speculative download") -> None:
+        if not self.enabled:
+            return
+        if self.total() > self._max_bytes:
+            raise PrefetchSizeExceeded(
+                f"{label} exceeds the configured prefetch size limit"
+            )
+
+
 def prepare_instagram_video(
     source_url: str,
     media_index: int,
@@ -195,6 +286,9 @@ def prepare_instagram_video(
         if cancel_event is not None and cancel_event.is_set():
             raise PrefetchAborted("speculative download cancelled")
 
+    # Job-scoped accounting across both retry attempts and their subdirectories.
+    size_guard = _AggregateSizeGuard(temp_root, max_bytes)
+
     def download_attempt(
         download_dir: str,
         source_address: Optional[str],
@@ -213,6 +307,9 @@ def prepare_instagram_video(
         # yt-dlp sometimes wraps progress-hook exceptions in DownloadError.
         # Remember the original abort so it can be surfaced accurately.
         abort_state: dict[str, Optional[BaseException]] = {"error": None}
+        # Set when yt-dlp reports a playlist/carousel container. Speculative
+        # prefetch must support only a verified single media item.
+        ineligible: dict[str, Optional[str]] = {"reason": None}
 
         def guard_size(value, label: str) -> None:
             try:
@@ -220,6 +317,22 @@ def prepare_instagram_video(
             except PrefetchSizeExceeded as exc:
                 abort_state["error"] = exc
                 raise
+
+        def speculative_match_filter(info: dict, *, incomplete: bool = False) -> Optional[str]:
+            # yt-dlp calls this on a playlist container before resolving any
+            # entry, which lets a carousel be rejected without downloading it.
+            if (
+                info.get("_type") in ("playlist", "multi_video")
+                or "entries" in info
+                or info.get("playlist_id") is not None
+                or (
+                    isinstance(info.get("playlist_count"), int)
+                    and info["playlist_count"] > 1
+                )
+            ):
+                ineligible["reason"] = "single_media_only"
+                return "Speculative prefetch supports only single-media Instagram posts"
+            return None
 
         def log_download_timing(event: dict) -> None:
             try:
@@ -244,6 +357,21 @@ def prepare_instagram_video(
                             media_stage,
                             (time.perf_counter() - stream_started.pop(key)) * 1000,
                         )
+                # Aggregate check: the same file's cumulative progress replaces
+                # its previous entry, while separate streams are summed.
+                size_guard.note(event)
+                size_guard.check("Speculative download")
+            except PrefetchAborted as exc:
+                abort_state["error"] = exc
+                raise
+
+        def log_postprocessor(event: dict) -> None:
+            # Called before and after FFmpeg merging. At "finished" the input
+            # streams and the merged output coexist, which is the peak disk
+            # footprint this guard must protect.
+            try:
+                check_cancelled()
+                size_guard.check("Speculative post-processing")
             except PrefetchAborted as exc:
                 abort_state["error"] = exc
                 raise
@@ -271,6 +399,11 @@ def prepare_instagram_video(
             "fragment_retries": 2,
             "progress_hooks": [log_download_timing],
         })
+        if max_bytes is not None:
+            # Speculative work only: reject carousel containers and enforce the
+            # aggregate size limit around expensive post-processing.
+            opts["match_filter"] = speculative_match_filter
+            opts["postprocessor_hooks"] = [log_postprocessor]
         # Honour the normal cookiefile option when an operator has explicitly
         # supplied one, while never requiring or bundling login credentials.
         cookie_path = os.path.join(os.getcwd(), "cookies.txt")
@@ -287,6 +420,10 @@ def prepare_instagram_video(
             ytdlp_started = time.perf_counter()
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(source_url, download=True) or {}
+            if ineligible["reason"]:
+                raise PrefetchIneligible(
+                    "Speculative prefetch supports only single-media Instagram posts"
+                )
             logger.info(
                 "[download] strategy=yt_dlp_fallback stage=extract_and_download duration_ms=%.1f",
                 (time.perf_counter() - ytdlp_started) * 1000,
@@ -371,6 +508,8 @@ def prepare_instagram_video(
     except OSError:
         size_bytes = 0
     _enforce_size(size_bytes, max_bytes, "Prepared video")
+    # Keep the aggregate/peak check alongside the existing final-file check.
+    size_guard.check("Prepared video")
     if size_bytes <= 0:
         raise InstagramDownloadError("Downloaded media is missing or empty")
 

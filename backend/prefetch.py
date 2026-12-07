@@ -35,6 +35,7 @@ from typing import Optional
 
 from instagram_download import (
     PrefetchAborted,
+    PrefetchIneligible,
     PrefetchSizeExceeded,
     PreparedVideo,
     safe_error_message,
@@ -399,16 +400,21 @@ class PrefetchManager:
             )
             return PrefetchDecision("scheduled", None, job)
 
-    def user_download_started(self, media_id: str) -> None:
+    def user_download_started(self, media_id: Optional[str] = None) -> None:
         """
         Mark a real download as active. New speculation is blocked and
         unrelated running speculative jobs are asked to stop cooperatively.
+
+        ``media_id`` exempts a matching prefetch job that the download is
+        attaching to. Pass ``None`` for download strategies that do not share a
+        prefetch identity (FFmpeg merge or direct proxy); all speculative work
+        is then deprioritised.
         """
         self._active_user_downloads += 1
         if not self.settings.enabled:
             return
         for job in list(self._jobs.values()):
-            if job.media_id == media_id:
+            if media_id is not None and job.media_id == media_id:
                 continue
             if job.state in _ACTIVE_STATES and job.task is not None and not job.task.done():
                 if not job.cancel_event.is_set():
@@ -483,6 +489,10 @@ class PrefetchManager:
             self._mark_ready(job, result)
         except PrefetchSizeExceeded as exc:
             self._mark_failed(job, "size_limit_exceeded", exc)
+        except PrefetchIneligible as exc:
+            # The backend verified that the post is not single-media. The
+            # normal download path remains available to the user.
+            self._mark_failed(job, "ineligible_media", exc)
         except PrefetchAborted as exc:
             self._mark_cancelled(job, exc)
         except Exception as exc:  # noqa: BLE001 - failure is a normal cache miss
