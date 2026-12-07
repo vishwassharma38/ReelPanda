@@ -23,7 +23,6 @@ const IS_PLATFORM_PAGE = document.body.getAttribute("data-platform") === "true";
 const state = {
   loading: false,
   results: null,
-  processedMediaUrls: [],
   theme: "dark",
   // legacy tab support (old-style tab bar, gracefully ignored on current pages)
   activeTab: PAGE_KEY,
@@ -352,8 +351,6 @@ function setLoading(loading) {
 // RESULTS
 // ═══════════════════════════════════════════════════════
 function clearResults() {
-  state.processedMediaUrls.forEach((url) => URL.revokeObjectURL(url));
-  state.processedMediaUrls = [];
   if (dom.resultsSection) dom.resultsSection.classList.remove("show");
   if (dom.mediaFeed) dom.mediaFeed.innerHTML = "";
   if (dom.resultsHeading) dom.resultsHeading.textContent = "";
@@ -447,8 +444,8 @@ function buildMediaCard(item, index) {
     video.setAttribute("aria-label", `Video preview ${index + 1}`);
     if (item.thumbnail) video.poster = item.thumbnail;
     const source = document.createElement("source");
-    source.src = item.processed_video_url || buildProxyUrl(item.url);
-    source.type = item.processed_video_type || "video/mp4";
+    source.src = buildProxyUrl(item.url);
+    source.type = "video/mp4";
     video.appendChild(source);
     preview.appendChild(video);
   } else {
@@ -485,22 +482,20 @@ function buildMediaCard(item, index) {
   dlBtn.id = `dl-btn-${index}`;
   const activeInput = getActiveInput();
   const sourceUrl = activeInput ? activeInput.value.trim() : "";
-  dlBtn.href =
-    isVideo && item.processed_video_url
-      ? item.processed_video_url
-      : isVideo && isInstagramVideoSource(sourceUrl)
-        ? buildInstagramDownloadUrl(
-            sourceUrl,
-            fileName,
-            item.original_index ?? index,
-          )
-        : isVideo && item.audio_url
-          ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
-          : buildProxyUrl(item.url, fileName);
+  const isInstagramVideo = isVideo && isInstagramVideoSource(sourceUrl);
+  dlBtn.href = isInstagramVideo
+    ? buildInstagramDownloadUrl(
+        sourceUrl,
+        fileName,
+        item.original_index ?? index,
+      )
+    : isVideo && item.audio_url
+      ? buildAudioMergeUrl(item.url, item.audio_url, fileName)
+      : buildProxyUrl(item.url, fileName);
   // Video routes return their actual extension in Content-Disposition:
   // Instagram/merge return MP4, while the proxy uses the source content type.
   if (!isVideo) dlBtn.download = fileName;
-  else if (item.processed_video_url) dlBtn.download = `${fileName}.mp4`;
+  else if (isInstagramVideo) dlBtn.download = `${fileName}.mp4`;
   dlBtn.rel = "noopener noreferrer";
   dlBtn.className = `dl-btn${isVideo ? "" : " photo-btn"}`;
   dlBtn.innerHTML = `
@@ -510,19 +505,13 @@ function buildMediaCard(item, index) {
     <span>Download ${isVideo ? "Video" : "Photo"}</span>
   `;
   dlBtn.addEventListener("click", () => {
+    // The browser performs the download itself, so we cannot verify when it
+    // finishes. Show honest feedback and never block the anchor's navigation.
     const orig = dlBtn.innerHTML;
-    dlBtn.innerHTML = `<span>Saving…</span>`;
+    dlBtn.innerHTML = `<span>Starting download…</span>`;
     setTimeout(() => {
-      dlBtn.innerHTML = `
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-        <span>Saved!</span>
-      `;
-      setTimeout(() => {
-        dlBtn.innerHTML = orig;
-      }, 2000);
-    }, 800);
+      dlBtn.innerHTML = orig;
+    }, 1800);
   });
   footer.appendChild(dlBtn);
   card.appendChild(footer);
@@ -565,44 +554,6 @@ function buildInstagramDownloadUrl(sourceUrl, filename, mediaIndex = 0) {
   });
   if (filename) params.set("filename", filename);
   return `${API_BASE}/api/download-instagram?${params.toString()}`;
-}
-
-async function processInstagramVideos(data, sourceUrl) {
-  const videos = data.media
-    .map((item, index) => ({ item, index }))
-    .filter(({ item }) => item.type === "video");
-  for (let position = 0; position < videos.length; position += 1) {
-    const { item, index } = videos[position];
-    setLoading(true);
-    const response = await fetch(
-      buildInstagramDownloadUrl(
-        sourceUrl,
-        `ReelPanda_Video_${index + 1}`,
-        item.original_index ?? index,
-      ),
-    );
-    if (!response.ok) {
-      let message = "Instagram video processing failed. Please try again.";
-      try {
-        const errorData = await response.json();
-        if (typeof errorData.detail === "string") message = errorData.detail;
-      } catch (_) {
-        /* keep fallback */
-      }
-      throw new Error(message);
-    }
-    const blob = await response.blob();
-    if (!blob.size || !blob.type.startsWith("video/")) {
-      throw new Error(
-        "Instagram returned an invalid processed video. Please try again.",
-      );
-    }
-    item.processed_video_url = URL.createObjectURL(blob);
-    item.processed_video_type = blob.type || "video/mp4";
-    item.audio_unavailable =
-      response.headers.get("X-ReelPanda-Audio-Available") === "false";
-    state.processedMediaUrls.push(item.processed_video_url);
-  }
 }
 
 function buildAudioMergeUrl(videoUrl, audioUrl, filename) {
@@ -686,15 +637,18 @@ async function handleFetch() {
       showError("No media items were found in this post.");
       return;
     }
-    if (isInstagramVideoSource(rawUrl))
-      await processInstagramVideos(data, rawUrl);
+    // Metadata is enough to render the cards. Video processing starts only
+    // when the user explicitly taps a Download Video button.
     renderResults(data);
   } catch (err) {
-    state.processedMediaUrls.forEach((url) => URL.revokeObjectURL(url));
-    state.processedMediaUrls = [];
-    if (err.name === "TypeError" && err.message.includes("fetch")) {
+    if (err.name === "AbortError") {
+      showError("The request was cancelled. Please try again.");
+    } else if (err.name === "TypeError") {
+      // fetch() rejects with a TypeError when the network request fails
+      // before any HTTP response is available (including on mobile Safari,
+      // where the message is often just "Load failed").
       showError(
-        "🔌 Cannot connect to ReelPanda server. Make sure the backend is running on port 8000.",
+        "The network connection was interrupted while contacting ReelPanda. Check your internet connection and try again.",
       );
     } else {
       showError(err.message || `Unexpected error: ${err.message}`);
