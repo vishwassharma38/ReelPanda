@@ -446,7 +446,22 @@ function showDownloadNotice(card) {
   const countdown = document.createElement("span");
   countdown.className = "download-wait-countdown";
   const startedAt = Date.now();
-  message.textContent = `I'm running this VPS from my mom's basement. Please wait for ${formatWaitEstimate(DOWNLOAD_WAIT_ESTIMATE_SECONDS)}, or donate to support this project to make this server faster.`;
+  message.appendChild(
+    document.createTextNode(
+      `I'm running this VPS from my mom's basement. Please wait for ${formatWaitEstimate(DOWNLOAD_WAIT_ESTIMATE_SECONDS)}, or `,
+    ),
+  );
+  const donateLink = document.createElement("a");
+  donateLink.href = "https://ko-fi.com/daedricvish";
+  donateLink.target = "_blank";
+  donateLink.rel = "noopener noreferrer";
+  donateLink.textContent = "donate";
+  message.appendChild(donateLink);
+  message.appendChild(
+    document.createTextNode(
+      " to support this project to make this server faster.",
+    ),
+  );
   notice.appendChild(message);
   notice.appendChild(countdown);
   card.appendChild(notice);

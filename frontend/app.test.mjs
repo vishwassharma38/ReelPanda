@@ -207,6 +207,13 @@ function findByClass(elements, className) {
       el.className.split(" ").includes(className),
   );
 }
+function textOf(element) {
+  if (!element) return "";
+  if (element.children && element.children.length > 0) {
+    return element.children.map(textOf).join("");
+  }
+  return element.textContent || "";
+}
 async function fetchWith(harness, url, payload) {
   harness.elements["url-input"].value = url;
   harness.setFetch(async () => jsonResponse(payload));
@@ -301,11 +308,17 @@ test("video download shows a per-card estimate without intercepting the native a
     (element) => element.className === "download-wait-notice",
   );
   assert.ok(notice);
-  assert.match(notice.children[0].textContent, /Please wait for 30 seconds/);
-  assert.match(
-    notice.children[0].textContent,
-    /donate to support this project/,
+  const messageText = textOf(notice.children[0]);
+  assert.match(messageText, /Please wait for 30 seconds/);
+  assert.match(messageText, /donate to support this project/);
+  const donateLink = notice.children[0].children.find(
+    (element) => element.tagName === "A",
   );
+  assert.ok(donateLink, "donate is rendered as a link");
+  assert.equal(donateLink.textContent, "donate");
+  assert.equal(donateLink.href, "https://ko-fi.com/daedricvish");
+  assert.equal(donateLink.target, "_blank");
+  assert.equal(donateLink.rel, "noopener noreferrer");
   assert.equal(
     notice.children[1].textContent,
     "Estimated time remaining: 00:30",

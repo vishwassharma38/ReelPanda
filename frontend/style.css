@@ -2009,6 +2009,14 @@ footer {
   line-height: 1.5;
 }
 .download-wait-notice p { margin: 0; min-width: 0; }
+.download-wait-notice a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.download-wait-notice a:hover {
+  color: var(--text-primary);
+}
 .download-wait-countdown {
   flex: 0 0 auto;
   color: var(--accent-text);
