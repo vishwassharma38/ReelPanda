@@ -3,7 +3,7 @@
 
   <!-- ── HOME ── -->
   <url>
-    <loc>https://reelpanda.me/</loc>
+    <loc>https://reelpanda.online/</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
@@ -11,7 +11,7 @@
 
   <!-- ── COMBINED INSTAGRAM + TWITTER/X DOWNLOADER ── -->
   <url>
-    <loc>https://reelpanda.me/downloader</loc>
+    <loc>https://reelpanda.online/downloader</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
@@ -19,7 +19,7 @@
 
   <!-- ── INSTAGRAM ── -->
   <url>
-    <loc>https://reelpanda.me/instagram</loc>
+    <loc>https://reelpanda.online/instagram</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.95</priority>
@@ -27,7 +27,7 @@
 
   <!-- ── TWITTER/X ── -->
   <url>
-    <loc>https://reelpanda.me/twitter</loc>
+    <loc>https://reelpanda.online/twitter</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.95</priority>

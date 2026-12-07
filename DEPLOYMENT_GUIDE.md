@@ -11,17 +11,18 @@ This guide explains how to migrate off a monolithic Render free-tier setup to an
 By hosting the frontend on a CDN, your HTML/CSS/JS will load in milliseconds globally, giving you a massive SEO advantage.
 
 ### Recommended Host: Cloudflare Pages
-*(Alternatives: Vercel, Netlify)*
+
+_(Alternatives: Vercel, Netlify)_
 
 1. Create a free account at [Cloudflare Dashboard](https://dash.cloudflare.com/) and navigate to **Workers & Pages**.
 2. Click **Create Application** -> **Pages** -> **Connect to Git**.
 3. Connect your GitHub repository containing the ReelPanda codebase.
 4. **Build Settings:**
    - **Framework preset:** `None`
-   - **Build command:** *(leave blank)*
+   - **Build command:** _(leave blank)_
    - **Build output directory:** `frontend`
 5. Click **Save and Deploy**.
-6. Cloudflare will give you a free `*.pages.dev` URL. You can then attach your custom domain (`reelpanda.me`) via the Cloudflare dashboard.
+6. Cloudflare will give you a free `*.pages.dev` URL. You can then attach your custom domain (`reelpanda.online`) via the Cloudflare dashboard.
 
 ---
 
@@ -33,8 +34,8 @@ Currently, your frontend likely expects the backend API to be on the same domain
 2. Locate where the fetch request is made to the backend (e.g., `fetch('/api/download...')`).
 3. Update it to point to your deployed backend URL.
    - Example: `fetch('https://reelpanda-backend.onrender.com/api/download...')`
-4. **CORS:** Ensure your Python backend is configured to allow Cross-Origin Resource Sharing (CORS) from your frontend domain (`https://reelpanda.me`).
-   - If using FastAPI, use `CORSMiddleware` and add `https://reelpanda.me` to your `allow_origins` list.
+4. **CORS:** Ensure your Python backend is configured to allow Cross-Origin Resource Sharing (CORS) from your frontend domain (`https://reelpanda.online`).
+   - If using FastAPI, use `CORSMiddleware` and add `https://reelpanda.online` to your `allow_origins` list.
 
 ---
 
@@ -43,15 +44,17 @@ Currently, your frontend likely expects the backend API to be on the same domain
 Your backend (Python + yt-dlp) needs compute power to download and process videos.
 
 ### Option A: Render Free Tier (Current Setup)
+
 - **Cost:** $0/month.
 - **Pros:** Free.
 - **Cons:** Shared IP addresses frequently get blocked by YouTube/Instagram. Server sleeps after 15 mins, causing a 30-50s "cold start" delay. 750 free hours/month limit.
 - **Workaround:** Use a cron job (like cron-job.org) to ping your API every 14 minutes. Ensure you don't exceed 750 hours/month across all your Render projects.
 
 ### Option B: Dedicated VPS (Recommended for Production)
+
 - **Cost:** ~$4 to $5/month.
 - **Recommended Hosts:** Hetzner, DigitalOcean, or Linode.
-- **Why it's better:** 
+- **Why it's better:**
   1. **Zero Cold Starts:** Downloads begin instantly.
   2. **Dedicated IP:** You aren't sharing an IP with thousands of other free-tier scrapers, meaning you won't get IP-banned by TikTok or Instagram.
   3. **No Limits:** Run 24/7 without worrying about hour quotas.
@@ -64,5 +67,6 @@ Your backend (Python + yt-dlp) needs compute power to download and process video
 ---
 
 ## Summary of the Final Architecture
-- `https://reelpanda.me` -> Points to **Cloudflare Pages** (Serves `frontend/index.html` instantly).
-- `https://api.reelpanda.me` -> Points to your **Backend VPS / Render Server** (Runs `backend/main.py` to fetch videos via `yt-dlp`).
+
+- `https://reelpanda.online` -> Points to **Cloudflare Pages** (Serves `frontend/index.html` instantly).
+- `https://api.reelpanda.online` -> Points to your **Backend VPS / Render Server** (Runs `backend/main.py` to fetch videos via `yt-dlp`).

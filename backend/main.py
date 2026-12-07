@@ -201,7 +201,7 @@ async def seo_redirect_middleware(request: Request, call_next):
     url = request.url
     host = url.hostname or ""
 
-    # Redirect www.reelpanda.me → reelpanda.me
+    # Redirect www.reelpanda.online → reelpanda.online
     if host.startswith("www."):
         canonical = url.replace(hostname=host.removeprefix("www."))
         return RedirectResponse(str(canonical), status_code=301)
