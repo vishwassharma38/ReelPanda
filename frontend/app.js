@@ -14,6 +14,11 @@ const API_BASE = _isLocal ? "http://localhost:8000" : "";
 // estimate and fallback lifetime configurable until server timings are available.
 const DOWNLOAD_WAIT_ESTIMATE_SECONDS = 30;
 const DOWNLOAD_NOTICE_MAX_SECONDS = 180;
+const DOWNLOAD_STRATEGY = Object.freeze({
+  INSTAGRAM: "instagram",
+  MERGE: "merge",
+  PROXY: "proxy",
+});
 
 // ═══════════════════════════════════════════════════════
 // PAGE CONTEXT
@@ -564,38 +569,19 @@ function buildMediaCard(item, index) {
   const footer = document.createElement("div");
   footer.className = "media-card-footer";
   const dlBtn = document.createElement("a");
-  const fileName = isVideo
-    ? `ReelPanda_Video_${index + 1}`
-    : `reelpanda_image_${index + 1}.jpg`;
   dlBtn.id = `dl-btn-${index}`;
   const activeInput = getActiveInput();
   const sourceUrl = activeInput ? activeInput.value.trim() : "";
-  const isInstagramVideo = isVideo && isInstagramVideoSource(sourceUrl);
-  const hasAudio = item.has_audio;
-  const hasReliableCombinedSource = isVideo && item.url && hasAudio === true;
-  const hasReliableSeparateSources =
-    isVideo && hasAudio === false && item.audio_url;
-  dlBtn.href =
-    isInstagramVideo &&
-    !hasReliableCombinedSource &&
-    !hasReliableSeparateSources
-      ? buildInstagramDownloadUrl(
-          sourceUrl,
-          fileName,
-          item.original_index ?? index,
-        )
-      : isVideo && item.audio_url && (hasAudio === false || hasAudio == null)
-        ? buildAudioMergeUrl(
-            item.url,
-            item.audio_url,
-            fileName,
-            item.original_index ?? index,
-          )
-        : buildProxyUrl(item.url, fileName);
+  const strategy = selectDownloadStrategy(item, sourceUrl, index);
+  const fileName = strategy.fileName;
+  dlBtn.href = strategy.href;
   // Video routes return their actual extension in Content-Disposition:
   // Instagram/merge return MP4, while the proxy uses the source content type.
   if (!isVideo) dlBtn.download = fileName;
-  else if (isInstagramVideo && !hasReliableCombinedSource)
+  else if (
+    strategy.mode === DOWNLOAD_STRATEGY.INSTAGRAM &&
+    !strategy.hasReliableCombinedSource
+  )
     dlBtn.download = `${fileName}.mp4`;
   dlBtn.rel = "noopener noreferrer";
   dlBtn.className = `dl-btn${isVideo ? "" : " photo-btn"}`;
@@ -672,6 +658,108 @@ function buildAudioMergeUrl(videoUrl, audioUrl, filename, mediaIndex = 0) {
 }
 
 // ═══════════════════════════════════════════════════════
+// DOWNLOAD STRATEGY + SPECULATIVE PREFETCH
+// ═══════════════════════════════════════════════════════
+
+/**
+ * Single source of truth for how a media item will be downloaded.
+ * buildMediaCard() and the prefetch eligibility check both call this helper,
+ * so the Download button and prefetching can never choose different routes.
+ */
+function selectDownloadStrategy(item, sourceUrl, index) {
+  const isVideo = item.type === "video";
+  const fileName = isVideo
+    ? `ReelPanda_Video_${index + 1}`
+    : `reelpanda_image_${index + 1}.jpg`;
+  const isInstagramVideo = isVideo && isInstagramVideoSource(sourceUrl);
+  const hasAudio = item.has_audio;
+  const hasReliableCombinedSource = isVideo && item.url && hasAudio === true;
+  const hasReliableSeparateSources =
+    isVideo && hasAudio === false && item.audio_url;
+
+  if (
+    isInstagramVideo &&
+    !hasReliableCombinedSource &&
+    !hasReliableSeparateSources
+  ) {
+    return {
+      mode: DOWNLOAD_STRATEGY.INSTAGRAM,
+      href: buildInstagramDownloadUrl(
+          sourceUrl,
+          fileName,
+          item.original_index ?? index,
+        ),
+      fileName,
+      hasReliableCombinedSource,
+    };
+  }
+
+  if (isVideo && item.audio_url && (hasAudio === false || hasAudio == null)) {
+    return {
+      mode: DOWNLOAD_STRATEGY.MERGE,
+      href: buildAudioMergeUrl(
+        item.url,
+        item.audio_url,
+        fileName,
+        item.original_index ?? index,
+      ),
+      fileName,
+      hasReliableCombinedSource,
+    };
+  }
+
+  return {
+    mode: DOWNLOAD_STRATEGY.PROXY,
+    href: buildProxyUrl(item.url, fileName),
+    fileName,
+    hasReliableCombinedSource,
+  };
+}
+
+/**
+ * Phase 1 is deliberately narrow: one Instagram video item that the shared
+ * strategy selector routes to the yt-dlp fallback pipeline. Photos, carousels,
+ * Twitter/X, direct proxy, and FFmpeg merge are excluded.
+ */
+function isPrefetchEligible(data, sourceUrl, item, index) {
+  if (!data || !Array.isArray(data.media) || data.media.length !== 1) {
+    return false;
+  }
+  if (!item || item.type !== "video") return false;
+  if (!sourceUrl || !isInstagramVideoSource(sourceUrl)) return false;
+  return (
+    selectDownloadStrategy(item, sourceUrl, index).mode ===
+    DOWNLOAD_STRATEGY.INSTAGRAM
+  );
+}
+
+/**
+ * Best-effort fire-and-forget hint to the backend. Never awaited, never
+ * surfaced to the user, and safe to call even if the endpoint is unavailable.
+ */
+function requestPrefetch(data) {
+  try {
+    const input = getActiveInput();
+    const sourceUrl = input ? input.value.trim() : "";
+    if (!data || !Array.isArray(data.media) || data.media.length !== 1) return;
+    const item = data.media[0];
+    const index = item.original_index ?? 0;
+    if (!isPrefetchEligible(data, sourceUrl, item, index)) return;
+
+    fetch(`${API_BASE}/api/prefetch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source_url: sourceUrl, media_index: index }),
+      keepalive: true,
+    }).catch(() => {
+      /* Prefetch is an optimisation; failures stay invisible. */
+    });
+  } catch (_) {
+    /* Never let prefetch affect preview rendering or normal downloads. */
+  }
+}
+
+// ═══════════════════════════════════════════════════════
 // FETCH / DOWNLOAD
 // ═══════════════════════════════════════════════════════
 async function handleFetch() {
@@ -743,6 +831,9 @@ async function handleFetch() {
     // Metadata is enough to render the cards. Video processing starts only
     // when the user explicitly taps a Download Video button.
     renderResults(data);
+    // The preview is already rendered. Ask the backend to prepare an eligible
+    // single Instagram video in the background; this is fire-and-forget.
+    requestPrefetch(data);
   } catch (err) {
     if (err.name === "AbortError") {
       showError("The request was cancelled. Please try again.");

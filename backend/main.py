@@ -25,9 +25,16 @@ except Exception:
     _IMPERSONATE_TARGET = None
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse, Response
 from starlette.background import BackgroundTask
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
+
+from instagram_download import (
+    InstagramDownloadError,
+    PreparedVideo,
+    prepare_instagram_video,
+)
+from prefetch import PrefetchManager, PrefetchSettings
 
 logger = logging.getLogger("reelpanda")
 
@@ -559,6 +566,28 @@ class FetchRequest(BaseModel):
             raise ValueError(str(exc)) from exc
 
 
+class PrefetchRequest(BaseModel):
+    """
+    Only the original Instagram permalink and media index are accepted.
+
+    Arbitrary CDN media URLs, filesystem paths, and platform names are
+    deliberately not part of this API. The frontend decides whether the
+    metadata warrants the yt-dlp fallback; the backend independently validates
+    the permalink shape before scheduling work.
+    """
+
+    source_url: str
+    media_index: int = Field(0, ge=0, le=100)
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, v: str) -> str:
+        try:
+            return sanitize_url(v)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+
+
 class MediaItem(BaseModel):
     type: str          # "image" | "video"
     url: str
@@ -782,6 +811,48 @@ def run_yt_dlp(url: str) -> dict:
 
 
 # ─────────────────────────────────────────────
+# Shared Instagram preparation + speculative prefetch manager
+# ─────────────────────────────────────────────
+def _prepare_instagram_video(
+    source_url: str,
+    media_index: int,
+    temp_root: str,
+    *,
+    max_bytes: Optional[int] = None,
+    cancel_event=None,
+    stage_callback=None,
+    ffprobe_path: Optional[str] = None,
+) -> PreparedVideo:
+    """Bind the shared pipeline to this process's yt-dlp configuration."""
+    return prepare_instagram_video(
+        source_url,
+        media_index,
+        temp_root,
+        ydl_opts_base=YDL_OPTS_BASE,
+        ffprobe_path=ffprobe_path,
+        max_bytes=max_bytes,
+        cancel_event=cancel_event,
+        stage_callback=stage_callback,
+    )
+
+
+prefetch_manager = PrefetchManager(
+    _prepare_instagram_video,
+    settings=PrefetchSettings.from_env(),
+)
+
+
+@app.on_event("startup")
+async def start_prefetch_manager() -> None:
+    await prefetch_manager.startup()
+
+
+@app.on_event("shutdown")
+async def stop_prefetch_manager() -> None:
+    await prefetch_manager.shutdown()
+
+
+# ─────────────────────────────────────────────
 # Routes
 # ─────────────────────────────────────────────
 
@@ -1000,6 +1071,69 @@ async def fetch_info(payload: FetchRequest):
         })
 
 
+@app.post("/api/prefetch")
+async def prefetch_instagram(payload: PrefetchRequest):
+    """
+    Best-effort speculative prefetch for one individual Instagram video.
+
+    The endpoint returns promptly; it never waits for the download. Client
+    input is limited to a sanitized Instagram permalink and media index, and
+    unsupported platforms or malformed permalinks are rejected before any
+    background work is scheduled.
+    """
+    if classify_url(payload.source_url) != "instagram" or not _is_supported_instagram_video_url(payload.source_url):
+        raise HTTPException(
+            status_code=400,
+            detail="Only individual Instagram video posts, Reels, and IGTV links can be prefetched.",
+        )
+
+    if not prefetch_manager.settings.enabled:
+        logger.info("[prefetch] skipped reason=disabled media_index=%d", payload.media_index)
+        return JSONResponse({"status": "skipped", "reason": "disabled"}, status_code=200)
+
+    if not shutil.which("ffprobe"):
+        logger.info("[prefetch] skipped reason=ffprobe_unavailable media_index=%d", payload.media_index)
+        return JSONResponse({"status": "skipped", "reason": "verification_unavailable"}, status_code=200)
+
+    try:
+        decision = await prefetch_manager.request_prefetch(
+            source_url=payload.source_url,
+            media_index=payload.media_index,
+        )
+    except Exception as exc:  # noqa: BLE001 - prefetch must never 500 the frontend
+        logger.error("[prefetch] scheduling failed: %s", exc, exc_info=True)
+        return JSONResponse({"status": "skipped", "reason": "internal_error"}, status_code=200)
+
+    if decision.status == "scheduled":
+        return JSONResponse({"status": "scheduled"}, status_code=202)
+    if decision.status == "existing":
+        return JSONResponse({"status": "existing"}, status_code=200)
+
+    logger.info(
+        "[prefetch] request skipped reason=%s media_index=%d",
+        decision.reason,
+        payload.media_index,
+    )
+    return JSONResponse(
+        {"status": "skipped", "reason": decision.reason or "unavailable"},
+        status_code=200,
+    )
+
+
+async def _release_prefetched_job(job) -> None:
+    """Response background hook: release the reader lease, then clean up."""
+    try:
+        await prefetch_manager.release(job)
+    finally:
+        prefetch_manager.user_download_finished()
+
+
+async def _finish_fallback_download(temp_root: str) -> None:
+    """Response background hook for a normal (non-prefetched) download."""
+    prefetch_manager.user_download_finished()
+    await asyncio.to_thread(shutil.rmtree, temp_root, ignore_errors=True)
+
+
 @app.get("/api/download-instagram")
 async def download_instagram(
     source_url: str = Query(..., description="Original Instagram post, Reel, or IGTV URL"),
@@ -1007,11 +1141,13 @@ async def download_instagram(
     media_index: int = Query(0, ge=0, le=100, description="Zero-based media position for Instagram carousels"),
 ):
     """
-    Download an Instagram video post, Reel, or IGTV item through yt-dlp instead
-    of proxying the initial metadata URL. yt-dlp selects available video/audio
-    tracks and invokes FFmpeg when required. FFprobe verifies that the result
-    contains a playable video and retains audio when available. media_index selects a carousel
-    item using yt-dlp's one-based playlist_items option.
+    Download an Instagram video post, Reel, or IGTV item through the shared
+    yt-dlp preparation pipeline.
+
+    A matching ready prefetch is served immediately. A matching running
+    prefetch is awaited rather than starting a second yt-dlp process. Any
+    miss, failure, expiry, or a request that reaches a different backend falls
+    through to the normal pipeline exactly as before.
     """
     try:
         normalized_url = sanitize_url(source_url)
@@ -1039,229 +1175,130 @@ async def download_instagram(
     if not output_name.lower().endswith(".mp4"):
         output_name = f"{os.path.splitext(output_name)[0]}.mp4"
 
-    temp_root = tempfile.mkdtemp(prefix="reelpanda-instagram-")
+    request_started = time.perf_counter()
+    media_id = prefetch_manager.media_id(normalized_url, media_index)
+    user_turn_owned = False
 
-    def find_downloaded_videos(download_dir: str, info: dict) -> list[str]:
-        possible_paths = [
-            info.get("filepath"),
-            info.get("_filename"),
-        ]
-        candidates = []
-        for path in possible_paths:
-            if path and os.path.isfile(path) and os.path.getsize(path) > 0:
-                candidates.append(path)
+    def begin_user_turn() -> None:
+        nonlocal user_turn_owned
+        if not user_turn_owned:
+            prefetch_manager.user_download_started(media_id)
+            user_turn_owned = True
 
-        for name in os.listdir(download_dir):
-            path = os.path.join(download_dir, name)
-            if os.path.splitext(name)[1].lower() in {".mp4", ".mkv", ".mov", ".m4v", ".webm"}:
-                if os.path.isfile(path) and os.path.getsize(path) > 0:
-                    candidates.append(path)
+    def hand_user_turn_to_background() -> None:
+        nonlocal user_turn_owned
+        user_turn_owned = False
 
-        # Preserve insertion order while removing duplicates; prefer yt-dlp's
-        # postprocessed filepath before any intermediate stream files.
-        return list(dict.fromkeys(candidates))
+    def end_user_turn() -> None:
+        nonlocal user_turn_owned
+        if user_turn_owned:
+            prefetch_manager.user_download_finished()
+            user_turn_owned = False
 
-    def probe_media(path: str, ffprobe: str) -> tuple[bool, bool, str]:
-        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
-            return False, False, "Downloaded media is missing or empty"
-        try:
-            probe_started = time.perf_counter()
-            probe = subprocess.run(
-                [
-                    ffprobe,
-                    "-v", "error",
-                    "-show_entries", "stream=codec_type",
-                    "-of", "json",
-                    path,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-            if probe.returncode != 0:
-                logger.info("[download] stage=ffprobe duration_ms=%.1f", (time.perf_counter() - probe_started) * 1000)
-                return False, False, (probe.stderr or "FFprobe could not inspect the downloaded media")[-1000:]
-            logger.info("[download] stage=ffprobe duration_ms=%.1f", (time.perf_counter() - probe_started) * 1000)
-            try:
-                result = json.loads(probe.stdout or "")
-                streams = result.get("streams") if isinstance(result, dict) else None
-                if not isinstance(streams, list):
-                    return False, False, "FFprobe returned malformed stream data"
-                stream_types = {
-                    stream.get("codec_type") for stream in streams if isinstance(stream, dict)
-                }
-                if "video" in stream_types:
-                    return True, "audio" in stream_types, ""
-                return False, False, "Downloaded media does not contain a video stream"
-            except (TypeError, ValueError):
-                return False, False, "FFprobe returned malformed stream data"
-        except subprocess.TimeoutExpired:
-            return False, False, "FFprobe timed out while checking the downloaded media"
-
-    def describe_formats(info: dict) -> dict:
-        def summarize(fmt: dict) -> dict:
-            return {
-                "format_id": fmt.get("format_id"),
-                "ext": fmt.get("ext"),
-                "protocol": fmt.get("protocol"),
-                "vcodec": fmt.get("vcodec"),
-                "acodec": fmt.get("acodec"),
-                "height": fmt.get("height"),
-                "has_fragments": bool(fmt.get("fragments")),
-            }
-
-        requested = info.get("requested_downloads") or []
-        return {
-            "yt_dlp_version": getattr(yt_dlp, "__version__", "unknown"),
-            "impersonate_enabled": bool(YDL_OPTS_BASE.get("impersonate")),
-            "formats": [summarize(fmt) for fmt in (info.get("formats") or [])[:30]],
-            "selected": [
-                summarize(item)
-                for item in requested
-                if isinstance(item, dict)
-            ],
-        }
-
-    def download_attempt(download_dir: str, source_address: Optional[str]) -> tuple[Optional[str], bool | str]:
-        os.makedirs(download_dir, exist_ok=True)
-        opts = dict(YDL_OPTS_BASE)
-        opts["extractor_args"] = {
-            key: dict(value) for key, value in YDL_OPTS_BASE.get("extractor_args", {}).items()
-        }
-        opts.pop("http_headers", None)
-        # Do not remove impersonate here: the Instagram extractor's
-        # logged-out Polaris GraphQL path is gated on this capability.
-        opts.pop("skip_download", None)
-        opts.pop("cookiefile", None)
-        stream_started: dict[str, float] = {}
-
-        def log_download_timing(event: dict) -> None:
-            info_dict = event.get("info_dict") or {}
-            media_stage = "audio_download" if info_dict.get("vcodec") in (None, "none") else "video_download"
-            key = f"{media_stage}:{info_dict.get('format_id', 'unknown')}"
-            if event.get("status") == "downloading":
-                stream_started.setdefault(key, time.perf_counter())
-            elif event.get("status") == "finished" and key in stream_started:
-                logger.info("[download] strategy=yt_dlp_fallback stage=%s duration_ms=%.1f", media_stage, (time.perf_counter() - stream_started.pop(key)) * 1000)
-
-        opts.update({
-            "quiet": True,
-            "no_warnings": True,
-            # Allow Instagram carousel extraction, but download only the
-            # selected entry. For a single-video post this option is harmless.
-            "noplaylist": False,
-            "playlist_items": str(media_index + 1),
-            # Prefer separately identified video + audio. Fall back to a
-            # single combined format only when yt-dlp cannot form that pair.
-            # Prefer a separate A/V pair, then a muxed file, then a video-only
-            # stream so Instagram audio omissions do not abort video retrieval.
-            "format": "bv+ba/b/bv",
-            "merge_output_format": "mp4",
-            "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
-            "writethumbnail": False,
-            "writeinfojson": False,
-            "writesubtitles": False,
-            "writeautomaticsub": False,
-            "overwrites": True,
-            "retries": 2,
-            "fragment_retries": 2,
-            "progress_hooks": [log_download_timing],
-        })
-        # Honour the normal cookiefile option when an operator has explicitly
-        # supplied one, while never requiring or bundling login credentials.
-        cookie_path = os.path.join(os.getcwd(), "cookies.txt")
-        if os.path.isfile(cookie_path):
-            opts["cookiefile"] = cookie_path
-        if source_address:
-            opts["source_address"] = source_address
-
-        extraction_error = ""
-        info = {}
-        try:
-            ytdlp_started = time.perf_counter()
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(normalized_url, download=True) or {}
-            logger.info("[download] strategy=yt_dlp_fallback stage=extract_and_download duration_ms=%.1f", (time.perf_counter() - ytdlp_started) * 1000)
-
-            logger.info(
-                "[instagram-download] Extraction diagnostics: %s",
-                describe_formats(info),
-            )
-
-        except yt_dlp.utils.DownloadError as exc:
-            # A failed audio download or merge can leave a usable video-only
-            # file behind. Inspect it before deciding the attempt failed.
-            extraction_error = str(exc)[-1500:]
-        except subprocess.TimeoutExpired:
-            extraction_error = "FFprobe timed out while checking the downloaded video"
-
-        candidates = find_downloaded_videos(download_dir, info)
-        if not candidates:
-            return None, extraction_error or "yt-dlp finished without producing a video file"
-
-        video_only_path = None
-        last_probe_error = ""
-        for video_path in candidates:
-            has_video, has_audio, probe_error = probe_media(video_path, ffprobe)
-            if has_video and has_audio:
-                return video_path, True
-            if has_video and video_only_path is None:
-                video_only_path = video_path
-            if probe_error:
-                last_probe_error = probe_error
-        if video_only_path:
-            return video_only_path, False
-        return None, last_probe_error or extraction_error or "Downloaded media does not contain a usable video stream"
-
-    try:
-        # Retry retrieval failures once. A verified video-only result succeeds
-        # immediately, so missing audio never triggers another extraction.
-        fallback_started = time.perf_counter()
-        attempts = [
-            ("0.0.0.0", os.path.join(temp_root, "ipv4")),
-            (None, os.path.join(temp_root, "default-route")),
-        ]
-        last_reason = ""
-        verified_path: Optional[str] = None
-        has_audio = False
-
-        for source_address, attempt_dir in attempts:
-            path, result = await asyncio.to_thread(download_attempt, attempt_dir, source_address)
-            if path:
-                verified_path = path
-                has_audio = result
-                break
-            last_reason = result
-            logger.warning(
-                "[instagram-download] Attempt using %s did not produce verified audio/video",
-                source_address or "default route",
-            )
-
-        if not verified_path:
-            logger.warning("[instagram-download] No audio/video file found for %s (media_index=%d)", normalized_url, media_index)
-            raise HTTPException(
-                status_code=422,
-                detail=last_reason or "Instagram could not retrieve a usable video. Please try again later.",
-            )
-
-        logger.info("[download] strategy=yt_dlp_fallback stage=total duration_ms=%.1f has_audio=%s", (time.perf_counter() - fallback_started) * 1000, has_audio)
-
+    def prefetched_response(job) -> FileResponse:
+        logger.info(
+            "[prefetch] cached file served job=%s media_index=%d wait_ms=%.1f size_bytes=%d",
+            job.short_id,
+            media_index,
+            (time.perf_counter() - request_started) * 1000,
+            job.file_size,
+        )
         return FileResponse(
-            verified_path,
-            media_type=mimetypes.guess_type(verified_path)[0] or "video/mp4",
+            job.video_path,
+            media_type=mimetypes.guess_type(job.video_path)[0] or "video/mp4",
             filename=output_name,
-            headers={"X-ReelPanda-Audio-Available": "true" if has_audio else "false"},
-            background=BackgroundTask(shutil.rmtree, temp_root, ignore_errors=True),
+            headers={"X-ReelPanda-Audio-Available": "true" if job.has_audio else "false"},
+            background=BackgroundTask(_release_prefetched_job, job),
         )
 
+    try:
+        # ── Case A: a verified prefetched file is ready on this process ──
+        try:
+            ready_job = prefetch_manager.try_acquire_ready(media_id)
+        except Exception as exc:  # noqa: BLE001 - cache must never break downloads
+            logger.warning("[prefetch] ready lookup failed; using normal pipeline: %s", exc)
+            ready_job = None
+        if ready_job is not None:
+            begin_user_turn()
+            response = prefetched_response(ready_job)
+            hand_user_turn_to_background()
+            return response
+
+        # ── Case B: a matching prefetch is still running ──
+        active_job = prefetch_manager.get_active_job(media_id)
+        if active_job is not None:
+            begin_user_turn()
+            wait_started = time.perf_counter()
+            logger.info(
+                "[prefetch] download request waiting for running job job=%s media_index=%d",
+                active_job.short_id,
+                media_index,
+            )
+            await active_job.done.wait()
+            wait_ms = (time.perf_counter() - wait_started) * 1000
+            ready_job = None
+            try:
+                ready_job = prefetch_manager.try_acquire_ready(media_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[prefetch] post-wait lookup failed: %s", exc)
+            if ready_job is not None:
+                logger.info(
+                    "[prefetch] job finished while waiting job=%s wait_ms=%.1f",
+                    ready_job.short_id,
+                    wait_ms,
+                )
+                response = prefetched_response(ready_job)
+                hand_user_turn_to_background()
+                return response
+            logger.info(
+                "[prefetch] cache miss after waiting job=%s wait_ms=%.1f; using normal pipeline",
+                active_job.short_id,
+                wait_ms,
+            )
+
+        # ── Cases C/D/E: no usable entry on this backend ──
+        # Keep the user turn active so unrelated speculative work is paused.
+        begin_user_turn()
+        temp_root = tempfile.mkdtemp(prefix="reelpanda-instagram-")
+        try:
+            result = await asyncio.to_thread(
+                _prepare_instagram_video,
+                normalized_url,
+                media_index,
+                temp_root,
+                ffprobe_path=ffprobe,
+            )
+        except InstagramDownloadError as exc:
+            shutil.rmtree(temp_root, ignore_errors=True)
+            logger.info(
+                "[prefetch] normal download pipeline used as fallback reason=%s duration_ms=%.1f",
+                exc.__class__.__name__,
+                (time.perf_counter() - request_started) * 1000,
+            )
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception:
+            shutil.rmtree(temp_root, ignore_errors=True)
+            raise
+
+        response = FileResponse(
+            result.path,
+            media_type=mimetypes.guess_type(result.path)[0] or "video/mp4",
+            filename=output_name,
+            headers={"X-ReelPanda-Audio-Available": "true" if result.has_audio else "false"},
+            background=BackgroundTask(_finish_fallback_download, temp_root),
+        )
+        hand_user_turn_to_background()
+        return response
+
     except HTTPException:
-        shutil.rmtree(temp_root, ignore_errors=True)
         raise
-    except Exception as exc:
-        shutil.rmtree(temp_root, ignore_errors=True)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
         logger.error("Instagram download pipeline failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail="Instagram video processing failed unexpectedly.")
+    finally:
+        end_user_turn()
 
 
 @app.get("/api/download-merge")
