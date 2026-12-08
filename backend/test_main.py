@@ -110,48 +110,44 @@ class RunYtDlpTests(unittest.TestCase):
             main.YDL_OPTS_BASE.get("impersonate"),
         )
 
-    def test_youtube_keeps_custom_headers_and_configuration(self):
-        url = "https://www.youtube.com/watch?v=abc"
-        FakeYoutubeDL.behaviour.append({"id": "yt"})
+    def test_twitter_keeps_custom_headers_and_configuration(self):
+        url = "https://x.com/example/status/1234567890"
+        FakeYoutubeDL.behaviour.append({"id": "tw"})
 
         main.run_yt_dlp(url)
 
         opts = FakeYoutubeDL.instances[0]
         self.assertEqual(opts["http_headers"], main._make_headers_for_url(url))
-        self.assertEqual(
-            opts["extractor_args"]["youtube"],
-            main.YDL_OPTS_BASE["extractor_args"]["youtube"],
-        )
+        self.assertNotIn("source_address", opts)
         self.assertEqual(
             opts.get("impersonate"), main.YDL_OPTS_BASE.get("impersonate")
         )
 
-    def test_download_error_reaches_dedicated_handler_and_retries_clients(self):
+    def test_unsupported_source_is_rejected_before_extraction(self):
+        for url in (
+            "https://www.youtube.com/watch?v=abc",
+            "https://vimeo.com/12345",
+            "https://example.com/reel/abc123",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaises(main.SourceValidationError):
+                    main.run_yt_dlp(url)
+                self.assertEqual(FakeYoutubeDL.instances, [])
+
+    def test_twitter_download_error_is_not_retried_with_player_clients(self):
         error = yt_dlp.utils.DownloadError("player response failed")
-        FakeYoutubeDL.behaviour.extend(
-            [error] + [yt_dlp.utils.DownloadError("still failing")]
-            * len(main._YT_PLAYER_CLIENTS)
-        )
+        FakeYoutubeDL.behaviour.append(error)
 
         with self.assertRaises(yt_dlp.utils.DownloadError):
-            main.run_yt_dlp("https://www.youtube.com/watch?v=abc")
+            main.run_yt_dlp("https://x.com/example/status/1234567890")
 
-        # One initial attempt plus one per YouTube client fallback.
-        self.assertEqual(
-            len(FakeYoutubeDL.instances), 1 + len(main._YT_PLAYER_CLIENTS)
-        )
-        for client, opts in zip(
-            main._YT_PLAYER_CLIENTS, FakeYoutubeDL.instances[1:]
-        ):
-            self.assertEqual(
-                opts["extractor_args"]["youtube"]["player_client"], [client]
-            )
+        self.assertEqual(len(FakeYoutubeDL.instances), 1)
 
-    def test_non_download_youtube_error_reaches_broader_handler(self):
+    def test_non_download_twitter_error_reaches_broader_handler(self):
         error = yt_dlp.utils.ExtractorError("unsupported extraction")
         FakeYoutubeDL.behaviour.extend([error, {"id": "fallback"}])
 
-        info = main.run_yt_dlp("https://www.youtube.com/watch?v=abc")
+        info = main.run_yt_dlp("https://x.com/example/status/1234567890")
 
         self.assertEqual(info, {"id": "fallback"})
         self.assertEqual(len(FakeYoutubeDL.instances), 2)
@@ -572,8 +568,8 @@ class ProxyStreamingTests(unittest.IsolatedAsyncioTestCase):
             result = await main.download_proxy(
                 request,
                 "https://video.cdninstagram.com/media.mp4",
-                "clip.mp4",
                 "https://www.instagram.com/reel/abc123/",
+                "clip.mp4",
             )
             stream = result.body_iterator
             self.assertEqual(await anext(stream), b"abc")
@@ -612,7 +608,7 @@ class ProxyStreamingTests(unittest.IsolatedAsyncioTestCase):
                 await main.download_proxy(
                     mock.Mock(headers={}),
                     "https://video.cdninstagram.com/media.mp4",
-                    None,
+                    "https://www.instagram.com/reel/abc123/",
                     None,
                 )
         self.assertEqual(raised.exception.status_code, 400)

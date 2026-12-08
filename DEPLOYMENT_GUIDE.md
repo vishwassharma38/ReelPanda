@@ -35,7 +35,8 @@ Currently, your frontend likely expects the backend API to be on the same domain
 3. Update it to point to your deployed backend URL.
    - Example: `fetch('https://reelpanda-backend.onrender.com/api/download...')`
 4. **CORS:** Ensure your Python backend is configured to allow Cross-Origin Resource Sharing (CORS) from your frontend domain (`https://reelpanda.online`).
-   - If using FastAPI, use `CORSMiddleware` and add `https://reelpanda.online` to your `allow_origins` list.
+   - ReelPanda reads a comma-separated `ALLOWED_ORIGINS` list and defaults to `https://reelpanda.online` in production. Wildcards are not honored in production.
+   - Set `REELPANDA_ENV=production` on the backend. This also disables `/docs`, `/redoc`, and `/openapi.json`; leave it unset only when running the local development server.
 
 ---
 

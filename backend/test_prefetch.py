@@ -445,9 +445,19 @@ class PrefetchEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_non_instagram_url_is_rejected(self):
         with self.assertRaises(main.HTTPException) as raised:
             await main.prefetch_instagram(
-                main.PrefetchRequest(source_url="https://example.com/reel/abc123", media_index=0)
+                main.PrefetchRequest(
+                    source_url="https://x.com/example/status/1234567890",
+                    media_index=0,
+                )
             )
         self.assertEqual(raised.exception.status_code, 400)
+
+    async def test_unsupported_host_is_rejected_before_scheduling(self):
+        with self.assertRaises(ValueError):
+            main.PrefetchRequest(
+                source_url="https://example.com/reel/abc123", media_index=0
+            )
+        self.assertEqual(len(self.manager._jobs), 0)
 
     async def test_instagram_profile_url_is_rejected(self):
         with self.assertRaises(main.HTTPException) as raised:
@@ -625,12 +635,13 @@ class UserDownloadPriorityRouteTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(main, "prefetch_manager", manager), \
              mock.patch.object(main.shutil, "which", return_value="ffmpeg"), \
              mock.patch.object(main.tempfile, "mkdtemp", return_value=root), \
+             mock.patch.object(main, "_resolve_media_redirects", new=mock.AsyncMock(side_effect=lambda url, platform, headers: url)), \
              mock.patch.object(main.subprocess, "run", side_effect=fake_run):
             response = await main.download_merge(
                 "https://video.cdninstagram.com/v.mp4",
                 "https://audio.cdninstagram.com/a.m4a",
+                INSTAGRAM_URL,
                 "clip.mp4",
-                None,
                 0,
             )
             manager.user_download_started.assert_called_once_with(None)
@@ -645,7 +656,7 @@ class UserDownloadPriorityRouteTests(unittest.IsolatedAsyncioTestCase):
                 await main.download_merge(
                     "http://127.0.0.1/video.mp4",
                     "http://127.0.0.1/audio.m4a",
-                    None,
+                    INSTAGRAM_URL,
                     None,
                     0,
                 )
@@ -659,8 +670,8 @@ class UserDownloadPriorityRouteTests(unittest.IsolatedAsyncioTestCase):
             response = await main.download_proxy(
                 mock.Mock(headers={"range": "bytes=0-2"}),
                 "https://video.cdninstagram.com/media.mp4",
+                INSTAGRAM_URL,
                 "clip.mp4",
-                "https://www.instagram.com/reel/abc123/",
                 True,
             )
             manager.user_download_started.assert_called_once_with(None)
@@ -677,8 +688,8 @@ class UserDownloadPriorityRouteTests(unittest.IsolatedAsyncioTestCase):
                     response = await main.download_proxy(
                         mock.Mock(headers=headers),
                         "https://video.cdninstagram.com/media.mp4",
+                        INSTAGRAM_URL,
                         None,
-                        "https://www.instagram.com/reel/abc123/",
                         False,
                     )
                     manager.user_download_started.assert_not_called()
@@ -692,7 +703,7 @@ class UserDownloadPriorityRouteTests(unittest.IsolatedAsyncioTestCase):
                 await main.download_proxy(
                     mock.Mock(headers={}),
                     "http://127.0.0.1/media.mp4",
-                    None,
+                    INSTAGRAM_URL,
                     None,
                     True,
                 )

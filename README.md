@@ -167,10 +167,13 @@ python -m venv .venv
 
 pip install -r requirements.txt
 
+# Local API docs and loopback CORS are development-only.
+$env:REELPANDA_ENV = "development"
+
 uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-The API is now live at **http://localhost:8000**.
+The API is now live at **http://localhost:8000**. The root `dev.ps1` launcher sets `REELPANDA_ENV=development` for you.
 
 FFmpeg merges separate video and audio tracks into a single MP4. ReelPanda binds Instagram metadata extraction to IPv4 because some Instagram routes omit the audio format over IPv6. On Windows, install FFmpeg and ensure `ffmpeg.exe` is available on PATH. Render's native Python runtime includes FFmpeg, so no extra system package is required there.
 
@@ -182,7 +185,7 @@ FFmpeg merges separate video and audio tracks into a single MP4. ReelPanda binds
 | `/api/download-merge`     | `GET`  | Merge separate video/audio streams into an MP4 download                         |
 | `/api/download-instagram` | `GET`  | Download an individual Instagram Reel through yt-dlp and verify its audio track |
 | `/health`                 | `GET`  | Health check                                                                    |
-| `/docs`                   | `GET`  | Interactive Swagger UI                                                          |
+| `/docs`                   | `GET`  | Interactive Swagger UI (development only; disabled in production)               |
 
 ### 2 · Open the frontend
 
@@ -227,12 +230,13 @@ Render is a suitable option for ReelPanda. Unlike Vercel's serverless-only execu
 | **Start Command**  | `uvicorn main:app --host 0.0.0.0 --port $PORT` |
 | **Plan**           | Free                                           |
 
-4. Add environment variables (optional):
+4. Add environment variables (recommended for production):
 
-| Variable          | Description                                              |
-| ----------------- | -------------------------------------------------------- |
-| `REELPANDA_PROXY` | Proxy URL for yt-dlp (e.g. `http://user:pass@host:port`) |
-| `ALLOWED_ORIGINS` | CORS origin whitelist. Leave `*` for public use.         |
+| Variable          | Description                                                                 |
+| ----------------- | --------------------------------------------------------------------------- |
+| `REELPANDA_ENV`   | Set to `production` on deployed servers. Unset is treated as production.    |
+| `ALLOWED_ORIGINS` | Comma-separated exact CORS origins (for example `https://reelpanda.online`). A wildcard is never honored in production. |
+| `REELPANDA_PROXY` | Optional proxy URL for yt-dlp (e.g. `http://user:pass@host:port`).           |
 
 5. Click **Create Web Service** — your app is live in approximately two minutes.
 
@@ -329,9 +333,12 @@ Proxies a remote media file directly to the browser as a download.
 
 | Parameter    | Type     | Required | Description                                      |
 | ------------ | -------- | -------- | ------------------------------------------------ |
-| `media_url`  | `string` | ✅       | Direct CDN media URL                             |
+| `media_url`  | `string` | ✅       | Direct CDN media URL for the source's platform   |
+| `source_url` | `string` | ✅       | Original validated Instagram or Twitter/X URL    |
 | `filename`   | `string` | ❌       | Override the downloaded filename                 |
-| `source_url` | `string` | ❌       | Original page URL (used to set `Referer` header) |
+| `download`   | `boolean`| ❌       | Set only when the client explicitly downloads    |
+
+`media_url` must be HTTPS and belong to the platform's CDN allowlist (Instagram: `cdninstagram.com`, `fbcdn.net`; Twitter/X: `twimg.com`). Redirects are validated hop by hop.
 
 Supports HTTP **Range** requests — video scrubbing works natively in the browser.
 
@@ -354,12 +361,12 @@ Progressive files that already contain audio continue to use `/api/download-prox
 
 | Parameter    | Type     | Required | Description                                    |
 | ------------ | -------- | -------- | ---------------------------------------------- |
-| `video_url`  | `string` | ✅       | Direct video-only stream URL                   |
-| `audio_url`  | `string` | ✅       | Direct audio-only stream URL                   |
+| `video_url`  | `string` | ✅       | Direct video-only stream URL on the platform's CDN allowlist |
+| `audio_url`  | `string` | ✅       | Direct audio-only stream URL on the same platform's CDN allowlist |
+| `source_url` | `string` | ✅       | Original validated post URL, used to classify the platform and set `Referer` |
 | `filename`   | `string` | ❌       | MP4 download filename                          |
-| `source_url` | `string` | ❌       | Original post URL, used as the request Referer |
 
-The merge endpoint limits the resulting MP4 to 512 MiB by default. This can be adjusted with `MAX_MERGE_OUTPUT_BYTES`.
+The merge endpoint validates both media URLs and the source URL before FFmpeg runs, and limits the resulting MP4 to 512 MiB by default. This can be adjusted with `MAX_MERGE_OUTPUT_BYTES`.
 
 ---
 
@@ -382,10 +389,13 @@ URLs from platforms outside Instagram and Twitter/X are outside ReelPanda's supp
 
 ## Environment Variables
 
-| Variable          | Default   | Description                                  |
-| ----------------- | --------- | -------------------------------------------- |
-| `REELPANDA_PROXY` | _(unset)_ | HTTP/SOCKS proxy passed to yt-dlp            |
-| `ALLOWED_ORIGINS` | `*`       | Comma-separated CORS origins, or `*` for all |
+| Variable          | Default                  | Description                                  |
+| ----------------- | ------------------------ | -------------------------------------------- |
+| `REELPANDA_ENV`   | `production`             | `development` enables `/docs`, `/redoc`, and `/openapi.json`; any other value (or unset) is production. |
+| `REELPANDA_PROXY` | _(unset)_                | HTTP/SOCKS proxy passed to yt-dlp            |
+| `ALLOWED_ORIGINS` | `https://reelpanda.online` | Comma-separated exact CORS origins. A wildcard is never honored in production; development falls back to loopback origins. |
+
+Source URLs are restricted to Instagram and Twitter/X. Media URLs must be HTTPS and on the platform-specific CDN allowlist. See `backend/url_security.py` for the single centralized implementation.
 
 Speculative prefetching adds `REELPANDA_PREFETCH_ENABLED`, `PREFETCH_TTL_SECONDS`, `PREFETCH_MAX_CONCURRENT`, `PREFETCH_MAX_FILE_BYTES`, `PREFETCH_CLEANUP_INTERVAL_SECONDS`, `PREFETCH_MAX_CACHE_BYTES`, and `PREFETCH_MAX_READY_JOBS`. Their defaults and validation ranges are documented in [Speculative Prefetching](#speculative-prefetching-instagram-phase-1).
 

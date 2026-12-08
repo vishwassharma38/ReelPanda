@@ -35,16 +35,45 @@ from instagram_download import (
     prepare_instagram_video,
 )
 from prefetch import PrefetchManager, PrefetchSettings
+from url_security import (
+    MediaValidationError,
+    PLATFORM_REFERERS,
+    SourceValidationError,
+    classify_source_platform,
+    sanitize_source_url,
+    validate_media_redirect,
+    validate_media_url,
+)
 
 logger = logging.getLogger("reelpanda")
+
+
+def _is_production() -> bool:
+    """
+    Treat the deployment as production unless explicitly told otherwise.
+
+    This is deliberately fail-safe: an operator who forgets to set
+    ``REELPANDA_ENV`` on Debian or Render still gets production CORS and
+    disabled API documentation rather than an unrestricted public surface.
+    """
+    raw = os.getenv("REELPANDA_ENV") or os.getenv("ENVIRONMENT")
+    if raw is None or not raw.strip():
+        return True
+    return raw.strip().lower() not in {"development", "dev", "local", "test", "testing"}
+
+
+_PRODUCTION = _is_production()
 
 # ─────────────────────────────────────────────
 # App bootstrap
 # ─────────────────────────────────────────────
 app = FastAPI(
     title="ReelPanda API",
-    description="Proxy media downloader for Facebook, Instagram, and public video URLs.",
+    description="Proxy media downloader for Instagram and Twitter/X.",
     version="1.0.0",
+    docs_url=None if _PRODUCTION else "/docs",
+    redoc_url=None if _PRODUCTION else "/redoc",
+    openapi_url=None if _PRODUCTION else "/openapi.json",
 )
 
 # ─────────────────────────────────────────────
@@ -99,21 +128,44 @@ async def stop_keep_alive() -> None:
     if _ping_task and not _ping_task.done():
         _ping_task.cancel()
 
-# In production set ALLOWED_ORIGINS to your frontend domain, e.g.:
-#   ALLOWED_ORIGINS=https://reelpanda.onrender.com
-# Leave unset (or "*") for local development.
-_raw_origins = os.getenv("ALLOWED_ORIGINS", "*")
-_cors_origins: list[str] = (
-    ["*"] if _raw_origins.strip() == "*"
-    else [o.strip() for o in _raw_origins.split(",") if o.strip()]
-)
+# ─────────────────────────────────────────────
+# CORS
+# ─────────────────────────────────────────────
+# Production serves the frontend from https://reelpanda.online (Cloudflare
+# Workers) and proxies /api/* to the backend. Local development uses the two
+# loopback origins started by dev.ps1. An explicit ALLOWED_ORIGINS list may be
+# supplied, but a wildcard is never honored in production.
+_PRODUCTION_ORIGINS = ["https://reelpanda.online"]
+_DEVELOPMENT_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+]
+
+
+def _resolve_cors_origins() -> list[str]:
+    raw = os.getenv("ALLOWED_ORIGINS", "").strip()
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    if "*" in origins:
+        logger.warning(
+            "[security] ALLOWED_ORIGINS wildcard is not honored; using %s origins",
+            "production" if _PRODUCTION else "development",
+        )
+        origins = [origin for origin in origins if origin != "*"]
+    if origins:
+        return origins
+    return _PRODUCTION_ORIGINS if _PRODUCTION else _DEVELOPMENT_ORIGINS
+
+
+_cors_origins = _resolve_cors_origins()
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
-    allow_credentials=_raw_origins.strip() != "*",
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Range"],
     expose_headers=["X-ReelPanda-Audio-Available"],
 )
 
@@ -248,15 +300,30 @@ def _make_headers_for_url(url: str) -> dict:
         headers["Referer"] = "https://www.google.com/"
     return headers
 
-# Minimal URL sanity check — just needs a host with at least one dot.
-# We deliberately allow ALL domains so every yt-dlp-supported site works.
-URL_PATTERN = re.compile(
-    r"^https?://[^/\s]+\.[^/\s]",
-    re.IGNORECASE,
-)
+# Compatibility aliases for callers/tests that predate the centralized
+# validator. Both delegate to url_security, so there is exactly one allowlist.
+def sanitize_url(raw: str) -> str:
+    """Validate and normalize a source URL via the centralized validator."""
+    return sanitize_source_url(raw)
 
-# YouTube player client preference order — updated for mid-2026.
-_YT_PLAYER_CLIENTS = ["tv_embedded", "ios", "web_creator", "android"]
+
+def classify_url(url: str) -> str:
+    """Return the validated platform for a source URL (instagram or twitter)."""
+    return classify_source_platform(url)
+
+
+def _is_supported_instagram_video_url(url: str) -> bool:
+    """Return True for Instagram post, Reel, and legacy IGTV video permalinks."""
+    try:
+        normalized = sanitize_source_url(url)
+    except SourceValidationError:
+        return False
+    if classify_source_platform(normalized) != "instagram":
+        return False
+    parsed = urllib.parse.urlsplit(normalized)
+    return bool(
+        re.fullmatch(r"/(?:reel|p|tv)/[A-Za-z0-9_-]+/?", parsed.path, re.IGNORECASE)
+    )
 
 YDL_OPTS_BASE: dict = {
     "quiet": True,
@@ -292,48 +359,9 @@ _proxy = os.getenv("REELPANDA_PROXY")
 if _proxy:
     YDL_OPTS_BASE["proxy"] = _proxy
 
-
-def sanitize_url(raw: str) -> str:
-    """Strip whitespace, validate the URL, and normalize Instagram Reel aliases."""
-    url = raw.strip()
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
-    # Only reject strings that clearly aren't URLs at all (no host, no dot)
-    if not URL_PATTERN.match(url):
-        raise ValueError("That doesn't look like a valid web link. Please paste the full URL starting with https://")
-
-    # Instagram links are commonly shared with both /reel/ and /reels/.
-    # yt-dlp's extractor expects the singular path, so canonicalize the alias.
-    parsed = urllib.parse.urlsplit(url)
-    hostname = (parsed.hostname or "").lower()
-    if hostname in {"instagram.com", "www.instagram.com"}:
-        normalized_path = re.sub(r"^/reels(?=/|$)", "/reel", parsed.path, flags=re.IGNORECASE)
-        if normalized_path != parsed.path:
-            url = urllib.parse.urlunsplit(parsed._replace(path=normalized_path))
-
-    return url
-
-
-def classify_url(url: str) -> str:
-    """Return 'facebook', 'instagram', 'youtube', or 'generic'."""
-    lower = url.lower()
-    if "facebook.com" in lower or "fb.watch" in lower:
-        return "facebook"
-    if "instagram.com" in lower:
-        return "instagram"
-    if "youtube.com" in lower or "youtu.be" in lower:
-        return "youtube"
-    return "generic"
-
-def _is_supported_instagram_video_url(url: str) -> bool:
-    """Return True for Instagram post, Reel, and legacy IGTV video permalinks."""
-    parsed = urllib.parse.urlsplit(url)
-    hostname = (parsed.hostname or "").lower()
-    if hostname not in {"instagram.com", "www.instagram.com"}:
-        return False
-    return bool(
-        re.fullmatch(r"/(?:reel|p|tv)/[A-Za-z0-9_-]+/?", parsed.path, re.IGNORECASE)
-    )
+# YouTube player client preference order retained for the internal retry path.
+# YouTube source URLs are rejected by the allowlist before extraction.
+_YT_PLAYER_CLIENTS = ["tv_embedded", "ios", "web_creator", "android"]
 
 
 def guess_filename(url: str, content_type: Optional[str]) -> str:
@@ -356,23 +384,6 @@ def ensure_media_extension(filename: str, url: str, content_type: str) -> str:
     )
     source_extension = os.path.splitext(urllib.parse.urlsplit(url).path)[1]
     return f"{filename}{content_extension or source_extension}"
-
-
-_TRUSTED_MEDIA_SUFFIXES = (
-    "fbcdn.net", "cdninstagram.com", "twimg.com", "googlevideo.com",
-    "youtube.com", "ytimg.com", "tiktokcdn.com", "tiktokv.com",
-    "pinimg.com", "vimeocdn.com", "akamaized.net", "cloudfront.net",
-    "usercontent.com", "googleusercontent.com", "fbcdn.com",
-)
-
-
-def _is_trusted_media_url(url: str) -> bool:
-    parsed = urllib.parse.urlsplit(url)
-    host = (parsed.hostname or "").lower().rstrip(".")
-    return parsed.scheme == "https" and any(
-        host == suffix or host.endswith("." + suffix)
-        for suffix in _TRUSTED_MEDIA_SUFFIXES
-    )
 
 
 def _has_codec(value: Optional[str]) -> bool:
@@ -729,18 +740,20 @@ def _flatten_indexed_entries(info: dict) -> list[tuple[int, dict]]:
 def run_yt_dlp(url: str) -> dict:
     """
     Run yt-dlp extraction and return raw info dict.
-    For YouTube URLs, if the default player client chain fails, retries with
-    each client individually to maximise success rate against YouTube's
-    rotating player JS obfuscation.
+
+    The source URL is validated here as defense in depth even though every API
+    route validates it first. YouTube's retry path is retained for historical
+    compatibility, but YouTube source URLs can no longer reach this function.
     """
+    platform = classify_source_platform(url)
     opts = dict(YDL_OPTS_BASE)
     # Deep-copy extractor_args so mutations don't bleed between calls
     opts["extractor_args"] = {
         k: dict(v) for k, v in YDL_OPTS_BASE.get("extractor_args", {}).items()
     }
 
-    is_instagram = classify_url(url) == "instagram"
-    is_youtube = "youtube.com" in url or "youtu.be" in url
+    is_instagram = platform == "instagram"
+    is_youtube = platform == "youtube"  # never true under the source allowlist
 
     if is_instagram:
         # Let yt-dlp's Instagram extractor manage its own headers. Binding
@@ -913,10 +926,13 @@ async def stop_prefetch_manager() -> None:
 async def fetch_info(payload: FetchRequest):
     """
     Parse a URL and return structured media metadata.
-    Handles Facebook, Instagram (including carousels), and generic URLs.
+    Handles Instagram and Twitter/X source URLs only.
     """
     url = payload.url
-    platform = classify_url(url)
+    try:
+        platform = classify_source_platform(url)
+    except SourceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     request_started = time.perf_counter()
     try:
@@ -1033,6 +1049,8 @@ async def fetch_info(payload: FetchRequest):
 
     except HTTPException:
         raise  # re-raise our own structured errors unchanged
+    except SourceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as e:
         logger.error("Unhandled exception in fetch_info: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail={
@@ -1133,7 +1151,12 @@ async def prefetch_instagram(payload: PrefetchRequest):
     unsupported platforms or malformed permalinks are rejected before any
     background work is scheduled.
     """
-    if classify_url(payload.source_url) != "instagram" or not _is_supported_instagram_video_url(payload.source_url):
+    try:
+        platform = classify_source_platform(payload.source_url)
+    except SourceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if platform != "instagram" or not _is_supported_instagram_video_url(payload.source_url):
         raise HTTPException(
             status_code=400,
             detail="Only individual Instagram video posts, Reels, and IGTV links can be prefetched.",
@@ -1192,6 +1215,65 @@ def _finish_merge_download(turn: "_UserDownloadTurn", temp_dir: str) -> None:
     shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+async def _resolve_media_redirects(
+    media_url: str, platform: str, headers: dict[str, str]
+) -> str:
+    """
+    Resolve remote media redirects before FFmpeg sees the URL.
+
+    FFmpeg is then invoked with redirects disabled, so every destination in the
+    chain has already passed the same platform CDN allowlist as the proxy route.
+    """
+    client = httpx.AsyncClient(
+        follow_redirects=False, timeout=httpx.Timeout(30.0, read=30.0)
+    )
+    response = None
+    try:
+        current_url = media_url
+        visited: set[str] = set()
+        for _ in range(6):
+            if current_url in visited:
+                raise HTTPException(status_code=502, detail="Media server redirect loop.")
+            visited.add(current_url)
+            try:
+                current_url = validate_media_url(current_url, platform)
+            except MediaValidationError as exc:
+                raise HTTPException(
+                    status_code=400, detail="Media redirect host is not supported."
+                ) from exc
+
+            request = client.build_request(
+                "GET",
+                current_url,
+                headers={**headers, "Range": "bytes=0-0"},
+            )
+            response = await client.send(request, stream=True)
+            if response.status_code not in {301, 302, 303, 307, 308}:
+                return current_url
+
+            location = response.headers.get("location")
+            await response.aclose()
+            response = None
+            try:
+                current_url = validate_media_redirect(
+                    current_url, location or "", platform
+                )
+            except MediaValidationError as exc:
+                raise HTTPException(
+                    status_code=400, detail="Media redirect host is not supported."
+                ) from exc
+
+        raise HTTPException(status_code=502, detail="Media server redirected too many times.")
+    except HTTPException:
+        raise
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=502, detail="Failed to reach media server.") from exc
+    finally:
+        if response is not None:
+            await response.aclose()
+        await client.aclose()
+
+
 @app.get("/api/download-instagram")
 async def download_instagram(
     source_url: str = Query(..., description="Original Instagram post, Reel, or IGTV URL"),
@@ -1208,12 +1290,12 @@ async def download_instagram(
     through to the normal pipeline exactly as before.
     """
     try:
-        normalized_url = sanitize_url(source_url)
-    except ValueError as exc:
+        normalized_url = sanitize_source_url(source_url)
+        platform = classify_source_platform(normalized_url)
+    except SourceValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    parsed = urllib.parse.urlsplit(normalized_url)
-    if (parsed.hostname or "").lower() not in {"instagram.com", "www.instagram.com"}:
+    if platform != "instagram":
         raise HTTPException(status_code=400, detail="Only Instagram URLs are accepted by this download route.")
     if not _is_supported_instagram_video_url(normalized_url):
         raise HTTPException(
@@ -1347,18 +1429,27 @@ async def download_instagram(
 async def download_merge(
     video_url: str = Query(..., description="Direct video-only media URL"),
     audio_url: str = Query(..., description="Direct audio-only media URL"),
+    source_url: str = Query(..., description="Original validated source URL"),
     filename: Optional[str] = Query(None, description="MP4 download filename"),
-    source_url: Optional[str] = Query(None, description="Original post URL used as Referer"),
     media_index: int = Query(0, ge=0, le=100, description="Zero-based Instagram carousel position for fallback"),
 ):
     """
     Mux separate source streams into one MP4 with FFmpeg.
 
-    FFmpeg reads the remote URLs directly, so it can handle supported HLS/DASH
-    manifests and their segments. Only the completed MP4 is staged locally.
+    Both media URLs must belong to the CDN allowlist for the platform of the
+    validated source URL. FFmpeg never receives a browser-controlled host that
+    has not passed that check.
     """
-    if not _is_trusted_media_url(video_url) or not _is_trusted_media_url(audio_url):
-        raise HTTPException(status_code=400, detail="Media URL host is not supported.")
+    try:
+        platform = classify_source_platform(source_url)
+    except SourceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        video_url = validate_media_url(video_url, platform)
+        audio_url = validate_media_url(audio_url, platform)
+    except MediaValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -1372,11 +1463,18 @@ async def download_merge(
     if not output_name.lower().endswith(".mp4"):
         output_name = f"{os.path.splitext(output_name)[0]}.mp4"
 
-    referer = "https://www.instagram.com/"
-    if source_url:
-        parsed_source = urllib.parse.urlparse(source_url)
-        if parsed_source.scheme in ("http", "https") and parsed_source.hostname:
-            referer = f"{parsed_source.scheme}://{parsed_source.hostname}/"
+    referer = PLATFORM_REFERERS[platform]
+    preflight_headers = {
+        **SPOOF_HEADERS,
+        "Referer": referer,
+        "Accept-Encoding": "identity",
+    }
+
+    # Resolve every redirect before FFmpeg runs. FFmpeg is then invoked with
+    # -max_redirects 0, so it cannot follow a destination that was not checked
+    # against the same platform CDN allowlist as the proxy route.
+    video_url = await _resolve_media_redirects(video_url, platform, preflight_headers)
+    audio_url = await _resolve_media_redirects(audio_url, platform, preflight_headers)
 
     # FFmpeg's HTTP input protocol accepts CRLF-delimited custom headers.
     request_headers = (
@@ -1400,9 +1498,13 @@ async def download_merge(
         "-hide_banner",
         "-loglevel", "error",
         "-y",
+        "-protocol_whitelist", "http,https,tcp,tls,crypto",
+        "-max_redirects", "0",
         "-rw_timeout", "120000000",
         "-headers", request_headers,
         "-i", video_url,
+        "-protocol_whitelist", "http,https,tcp,tls,crypto",
+        "-max_redirects", "0",
         "-rw_timeout", "120000000",
         "-headers", request_headers,
         "-i", audio_url,
@@ -1466,22 +1568,17 @@ async def download_merge(
         if result.returncode != 0 or output_size == 0:
             # FFmpeg diagnostics may include signed input URLs; log status only.
             logger.error("FFmpeg merge failed (exit=%s)", result.returncode)
-            if source_url:
-                try:
-                    normalized_source = sanitize_url(source_url)
-                except ValueError:
-                    normalized_source = ""
-                if _is_supported_instagram_video_url(normalized_source):
-                    fallback_params = urllib.parse.urlencode({
-                        "source_url": normalized_source,
-                        "filename": filename or output_name,
-                        "media_index": media_index,
-                    })
-                    logger.info("[download] strategy=yt_dlp_fallback reason=merge_upstream_failure")
-                    shutil.rmtree(temp_dir, ignore_errors=True)
-                    # The redirected Instagram route takes its own turn.
-                    turn.end()
-                    return RedirectResponse(f"/api/download-instagram?{fallback_params}", status_code=307)
+            if platform == "instagram" and _is_supported_instagram_video_url(source_url):
+                fallback_params = urllib.parse.urlencode({
+                    "source_url": source_url,
+                    "filename": filename or output_name,
+                    "media_index": media_index,
+                })
+                logger.info("[download] strategy=yt_dlp_fallback reason=merge_upstream_failure")
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                # The redirected Instagram route takes its own turn.
+                turn.end()
+                return RedirectResponse(f"/api/download-instagram?{fallback_params}", status_code=307)
             raise HTTPException(
                 status_code=502,
                 detail="The video and audio streams were retrieved, but could not be combined into an MP4.",
@@ -1515,8 +1612,8 @@ async def download_merge(
 async def download_proxy(
     request: Request,
     media_url: str = Query(..., description="Direct media URL to proxy-stream to client"),
+    source_url: str = Query(..., description="Original validated source URL"),
     filename: Optional[str] = Query(None, description="Override filename for download"),
-    source_url: Optional[str] = Query(None, description="Original source URL for referer"),
     download: bool = Query(False, description="Set only when the client explicitly downloads this media"),
 ):
     """
@@ -1527,21 +1624,21 @@ async def download_proxy(
     The same endpoint serves the preview video element, so user-download
     priority is applied only when the request explicitly marks download intent.
     """
-    if not _is_trusted_media_url(media_url):
-        raise HTTPException(status_code=400, detail="Media URL host is not supported.")
+    try:
+        platform = classify_source_platform(source_url)
+    except SourceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        media_url = validate_media_url(media_url, platform)
+    except MediaValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Preview playback (including Range requests) omits download intent and
     # must never cancel speculative work.
     turn = _UserDownloadTurn()
 
-    # Build platform-specific referer dynamically
-    referer = "https://www.instagram.com/"
-    if source_url:
-        parsed = urllib.parse.urlparse(source_url)
-        if parsed.scheme in {"http", "https"} and parsed.hostname:
-            referer = f"{parsed.scheme}://{parsed.hostname}/"
-    elif "fbcdn" in media_url or "facebook" in media_url:
-        referer = "https://www.facebook.com/"
+    referer = PLATFORM_REFERERS[platform]
 
     headers = {**SPOOF_HEADERS, "Referer": referer}
     # Avoid HTTPX transparently decoding a compressed media representation;
@@ -1562,18 +1659,27 @@ async def download_proxy(
         turn.begin()
     try:
         current_url = media_url
+        visited: set[str] = set()
+        # Allow at most five redirect hops and validate every destination
+        # against the same platform CDN allowlist before requesting it.
         for _ in range(6):
-            if not _is_trusted_media_url(current_url):
-                raise HTTPException(status_code=400, detail="Media redirect host is not supported.")
+            if current_url in visited:
+                raise HTTPException(status_code=502, detail="Media server redirect loop.")
+            visited.add(current_url)
+            try:
+                current_url = validate_media_url(current_url, platform)
+            except MediaValidationError as exc:
+                raise HTTPException(status_code=400, detail="Media redirect host is not supported.") from exc
             req = client.build_request("GET", current_url, headers=headers)
             response = await client.send(req, stream=True)
             if response.status_code not in {301, 302, 303, 307, 308}:
                 break
             location = response.headers.get("location")
             await response.aclose()
-            if not location:
-                raise HTTPException(status_code=502, detail="Media server returned an invalid redirect.")
-            current_url = urllib.parse.urljoin(current_url, location)
+            try:
+                current_url = validate_media_redirect(current_url, location or "", platform)
+            except MediaValidationError as exc:
+                raise HTTPException(status_code=400, detail="Media redirect host is not supported.") from exc
         else:
             raise HTTPException(status_code=502, detail="Media server redirected too many times.")
 
@@ -1582,17 +1688,16 @@ async def download_proxy(
         if response.status_code >= 400:
             await response.aclose()
             await client.aclose()
-            if response.status_code in {403, 404, 410, 416, 429, 500, 502, 503} and source_url:
-                try:
-                    normalized_source = sanitize_url(source_url)
-                except ValueError:
-                    normalized_source = ""
-                if _is_supported_instagram_video_url(normalized_source):
-                    fallback_params = urllib.parse.urlencode({"source_url": normalized_source, "filename": filename or "ReelPanda_Video.mp4"})
-                    logger.info("[download] strategy=yt_dlp_fallback reason=proxy_upstream_%d", response.status_code)
-                    # The redirected Instagram route takes its own turn.
-                    turn.end()
-                    return RedirectResponse(f"/api/download-instagram?{fallback_params}", status_code=307)
+            if (
+                response.status_code in {403, 404, 410, 416, 429, 500, 502, 503}
+                and platform == "instagram"
+                and _is_supported_instagram_video_url(source_url)
+            ):
+                fallback_params = urllib.parse.urlencode({"source_url": source_url, "filename": filename or "ReelPanda_Video.mp4"})
+                logger.info("[download] strategy=yt_dlp_fallback reason=proxy_upstream_%d", response.status_code)
+                # The redirected Instagram route takes its own turn.
+                turn.end()
+                return RedirectResponse(f"/api/download-instagram?{fallback_params}", status_code=307)
             raise HTTPException(
                 status_code=response.status_code,
                 detail=f"Remote server returned {response.status_code}.",

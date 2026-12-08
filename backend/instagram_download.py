@@ -23,6 +23,8 @@ from typing import Callable, Optional
 
 import yt_dlp
 
+from url_security import SourceValidationError, classify_source_platform
+
 logger = logging.getLogger("reelpanda")
 
 _VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".m4v", ".webm"}
@@ -262,14 +264,16 @@ def prepare_instagram_video(
     Download, merge (when needed), and verify one Instagram video.
 
     ``source_url`` must already be sanitized and validated as a supported
-    Instagram permalink. The two network attempts (IPv4 first, then the system
-    default route) and the format preference ``bv+ba/b/bv`` match the original
-    download endpoint exactly.
-
-    ``max_bytes`` is only set for speculative work. ``cancel_event`` and
-    ``stage_callback`` are optional and thread-safe hooks used by the prefetch
-    manager.
+    Instagram permalink. It is re-validated here as defense in depth so the
+    shared pipeline cannot be invoked with an unsupported platform.
     """
+    try:
+        platform = classify_source_platform(source_url)
+    except SourceValidationError as exc:
+        raise InstagramDownloadError(str(exc)) from exc
+    if platform != "instagram":
+        raise InstagramDownloadError("Only Instagram video URLs are supported.")
+
     ffprobe = ffprobe_path or shutil.which("ffprobe")
     if not ffprobe:
         raise InstagramDownloadError("FFprobe is not installed on this server.")

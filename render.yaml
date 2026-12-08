@@ -7,10 +7,10 @@ services:
     startCommand: bash start.sh
     plan: free # Render free tier (750 hrs/month)
     envVars:
+      - key: REELPANDA_ENV
+        value: production
+      - key: ALLOWED_ORIGINS
+        value: https://reelpanda.online
       - key: REELPANDA_PROXY # Optional: set a proxy URL if you need one
         value: ""
-      # ALLOWED_ORIGINS: leave blank to allow all origins (fine for public tools)
-      # To restrict: set to your exact domain, e.g. https://reelpanda.onrender.com
-      - key: ALLOWED_ORIGINS
-        value: "*"
     healthCheckPath: /health

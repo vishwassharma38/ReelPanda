@@ -14,6 +14,9 @@ foreach ($Path in @($Python, $Backend, $Frontend)) {
 }
 
 # Start FastAPI from backend/ so imports such as 'from scrapers import ...' resolve.
+# Development mode enables /docs and the loopback CORS origins. Production
+# deployments leave REELPANDA_ENV unset (fail-safe to production behavior).
+$env:REELPANDA_ENV = 'development'
 $BackendArgs = @(
     '-m', 'uvicorn', 'main:app',
     '--host', '127.0.0.1',
